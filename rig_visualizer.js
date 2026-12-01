@@ -567,20 +567,13 @@
                     });
                 }
 
-                // Card Hover & Click
+                // Card Hover
                 if (cardEl) {
                     cardEl.addEventListener("mouseenter", () => {
                         this.highlightPart(partKey, true);
                     });
                     cardEl.addEventListener("mouseleave", () => {
                         this.highlightPart(partKey, false);
-                    });
-                    cardEl.addEventListener("click", (e) => {
-                        if (e.target.closest("a")) return;
-                        const item = this.state.items[partKey];
-                        if (item && item.url && this.state.isCustomized && item.name !== "?") {
-                            window.open(item.url, "_blank", "noopener,noreferrer");
-                        }
                     });
                 }
             });

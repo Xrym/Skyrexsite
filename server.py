@@ -2445,7 +2445,7 @@ async def stream_llm(message: str, history: list):
                                                 parts = candidates[0].get("content", {}).get("parts", [])
                                                 for part in parts:
                                                     t = part.get("text", "")
-                                                    if t:
+                                                    if t and (connected or t.strip()):
                                                         connected = True
                                                         yield t
                                         except Exception:
