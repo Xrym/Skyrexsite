@@ -3212,6 +3212,62 @@ async def handle_admin_prompt_reset(request):
     prompt = await asyncio.to_thread(get_prompt_template, "assistant_system")
     return web.json_response({"success": True, "prompt": prompt})
 
+def _infer_compatibility(comp_type: str, name: str) -> dict:
+    """Infer physical compatibility tags (socket, ram_type) from component type and name."""
+    u = (name or "").upper()
+    if comp_type == "cpu":
+        if any(k in u for k in ("7500", "7600", "7700", "7800", "7900", "7950", "8400", "8500", "8600", "8700", "9600", "9700", "9800", "9900", "9950", "AM5")):
+            return {"socket": "AM5", "ram_types": ["DDR5"]}
+        if any(k in u for k in ("12100", "12400", "12600", "12700", "12900", "13100", "13400", "13600", "13700", "13900", "14100", "14400", "14600", "14700", "14900", "LGA1700")):
+            return {"socket": "LGA1700", "ram_types": ["DDR4", "DDR5"]}
+        if any(k in u for k in ("10100", "10400", "10600", "10700", "10900", "11400", "11600", "11700", "11900", "LGA1200")):
+            return {"socket": "LGA1200", "ram_types": ["DDR4"]}
+        if any(k in u for k in ("3770", "3570", "2600K", "LGA1155")):
+            return {"socket": "LGA1155", "ram_types": ["DDR3"]}
+        if any(k in u for k in ("RYZEN", "2600", "3600", "5500", "5600", "5700", "5800", "5900", "AM4")):
+            return {"socket": "AM4", "ram_types": ["DDR4"]}
+        return {}
+    if comp_type == "motherboard":
+        ram_type = "DDR5" if "DDR5" in u else ("DDR3" if "DDR3" in u else "DDR4")
+        if any(k in u for k in ("AM5", "B650", "A620", "X670", "B850", "X870")):
+            return {"socket": "AM5", "ram_type": "DDR5"}
+        if any(k in u for k in ("LGA1700", "H610", "B660", "B760", "Z690", "Z790")):
+            return {"socket": "LGA1700", "ram_type": ram_type}
+        if any(k in u for k in ("LGA1200", "H410", "B460", "H510", "B560", "Z490", "Z590")):
+            return {"socket": "LGA1200", "ram_type": "DDR4"}
+        if any(k in u for k in ("AM4", "A320", "B450", "A520", "B550", "X570")):
+            return {"socket": "AM4", "ram_type": "DDR4"}
+        return {"ram_type": ram_type}
+    if comp_type == "ram":
+        if "DDR5" in u:
+            return {"ram_type": "DDR5"}
+        if "DDR3" in u:
+            return {"ram_type": "DDR3"}
+        return {"ram_type": "DDR4"}
+    return {}
+
+
+async def handle_public_components(request):
+    """Public endpoint returning median_prices components with compatibility metadata (no auth required)."""
+    raw = await asyncio.to_thread(get_median_prices, 300)
+    components = []
+    for item in raw:
+        ctype = (item.get("type") or "").strip().lower()
+        name = item.get("componentname") or ""
+        cond = (item.get("condition") or "used").strip().lower()
+        compat = _infer_compatibility(ctype, name)
+        components.append({
+            "id": item.get("id"),
+            "type": ctype,
+            "name": name,
+            "price": item.get("price") or 0,
+            "condition": "new" if cond == "new" else "used",
+            "condition_label": "Новое" if cond == "new" else "Б/У",
+            **compat
+        })
+    return web.json_response({"success": True, "components": components})
+
+
 async def handle_admin_components_list(request):
     admin = await _check_admin(request)
     if not admin:
@@ -3537,6 +3593,7 @@ async def init_app():
     # API endpoints
     app.router.add_post('/api/chat', handle_chat)
     app.router.add_get('/api/search_price', handle_search_price)
+    app.router.add_get('/api/public/components', handle_public_components)
     
     # Real Authentication API (Password Login, Registration with Email OTP, Password Reset)
     app.router.add_post('/api/auth/login', handle_auth_login)

@@ -228,15 +228,29 @@
                         </div>
                     </div>
 
-                    <!-- Rig Card Footer: Clean subtle hint (without copy button) -->
+                    <!-- Rig Card Footer: Manual builder hint + AI optimization CTA -->
                     <div class="pc-rig-footer">
                         <div class="pc-rig-footer-info">
                             <span class="rig-info-icon">💡</span>
-                            <span>Наведите на деталь для подсветки контура или кликните для перехода к товару.</span>
+                            <span>Нажмите на любую деталь для ручного выбора по медианной цене. <strong>SKYREX AI</strong> подберёт конкретные новые и б/у комплектующие, сбалансирует CPU/GPU и проверит мощность БП.</span>
+                        </div>
+                        <div class="pc-rig-footer-actions">
+                            <button type="button" class="rig-btn-secondary" onclick="SkyrexRig.resetBuild()" title="Сбросить выбранные детали">Сбросить</button>
+                            <button type="button" class="rig-btn-ai" onclick="SkyrexRig.optimizeWithAI()">✨ Оптимизировать с SKYREX AI</button>
                         </div>
                     </div>
                 </div>
             `;
+
+            // Bind click on component cards to open manual picker (unless clicking an external link)
+            document.querySelectorAll('.rig-comp-card[data-part]').forEach(card => {
+                card.style.cursor = 'pointer';
+                card.addEventListener('click', (e) => {
+                    if (e.target.closest('a')) return;
+                    const part = card.getAttribute('data-part');
+                    if (part) this.openComponentPicker(part);
+                });
+            });
 
             this.bindInteractiveHotspots();
         },
@@ -924,6 +938,208 @@
                 }
             } catch (e) {
                 console.warn("Could not check chat history for rig sync", e);
+            }
+        },
+
+        publicCatalog: null,
+
+        async fetchPublicCatalog() {
+            if (this.publicCatalog) return this.publicCatalog;
+            try {
+                const res = await fetch('/api/public/components');
+                const data = await res.json();
+                if (data && data.success && Array.isArray(data.components)) {
+                    this.publicCatalog = data.components;
+                    return this.publicCatalog;
+                }
+            } catch (e) {
+                console.warn('Failed to load public catalog', e);
+            }
+            return [];
+        },
+
+        getCompatibilityReason(slotId, candidate) {
+            const items = this.state.items || {};
+            const cpu = items.cpu && items.cpu.meta ? items.cpu.meta : null;
+            const mb = items.mb && items.mb.meta ? items.mb.meta : null;
+            const ram = items.ram && items.ram.meta ? items.ram.meta : null;
+
+            if (slotId === 'cpu') {
+                if (mb && mb.socket && candidate.socket && mb.socket !== candidate.socket) {
+                    return `Несовместимо: нужен сокет ${mb.socket}`;
+                }
+                if (ram && ram.ram_type && Array.isArray(candidate.ram_types) && !candidate.ram_types.includes(ram.ram_type)) {
+                    return `Несовместимо: не поддерживает ${ram.ram_type}`;
+                }
+            } else if (slotId === 'mb') {
+                if (cpu && cpu.socket && candidate.socket && cpu.socket !== candidate.socket) {
+                    return `Несовместимо: нужен сокет ${cpu.socket}`;
+                }
+                if (cpu && Array.isArray(cpu.ram_types) && candidate.ram_type && !cpu.ram_types.includes(candidate.ram_type)) {
+                    return `Несовместимо: CPU не поддерживает ${candidate.ram_type}`;
+                }
+                if (ram && ram.ram_type && candidate.ram_type && ram.ram_type !== candidate.ram_type) {
+                    return `Несовместимо: выбрана ОЗУ ${ram.ram_type}`;
+                }
+            } else if (slotId === 'ram') {
+                if (mb && mb.ram_type && candidate.ram_type && mb.ram_type !== candidate.ram_type) {
+                    return `Несовместимо: плата под ${mb.ram_type}`;
+                }
+                if (cpu && Array.isArray(cpu.ram_types) && candidate.ram_type && !cpu.ram_types.includes(candidate.ram_type)) {
+                    return `Несовместимо: CPU не поддерживает ${candidate.ram_type}`;
+                }
+            }
+            return null;
+        },
+
+        async openComponentPicker(slotId) {
+            const typeMap = {
+                cpu: 'cpu', gpu: 'gpu', mb: 'motherboard', ram: 'ram',
+                ssd: 'ssd', cooler: 'cooler', psu: 'psu', case: 'case'
+            };
+            const dbType = typeMap[slotId];
+            if (!dbType) return;
+
+            let modal = document.getElementById('rig-picker-modal');
+            if (!modal) {
+                modal = document.createElement('div');
+                modal.id = 'rig-picker-modal';
+                modal.className = 'rig-picker-overlay';
+                modal.addEventListener('click', (e) => {
+                    if (e.target === modal) modal.classList.remove('active');
+                });
+                document.body.appendChild(modal);
+            }
+
+            const slotMeta = this.state.items[slotId] || { category: slotId, icon: '🔧' };
+            modal.innerHTML = `
+                <div class="rig-picker-dialog">
+                    <div class="rig-picker-header">
+                        <div>
+                            <span class="rig-picker-badge">Медианные цены • Без подписки</span>
+                            <h3>${this.escapeHtml(slotMeta.icon)} Выбор: ${this.escapeHtml(slotMeta.category)}</h3>
+                        </div>
+                        <button type="button" class="rig-picker-close" onclick="document.getElementById('rig-picker-modal').classList.remove('active')">&times;</button>
+                    </div>
+                    <div class="rig-picker-search-wrap">
+                        <input type="text" id="rig-picker-search" class="rig-picker-search" placeholder="Поиск модели...">
+                    </div>
+                    <div class="rig-picker-list" id="rig-picker-list">
+                        <div class="rig-picker-loading">Загрузка актуальных цен...</div>
+                    </div>
+                    <div class="rig-picker-ai-note">
+                        <span>✨ Хотите максимальную производительность за ваш бюджет?</span>
+                        <button type="button" class="rig-btn-ai-inline" onclick="document.getElementById('rig-picker-modal').classList.remove('active'); SkyrexRig.optimizeWithAI();">Доверить подбор ИИ</button>
+                    </div>
+                </div>
+            `;
+            modal.classList.add('active');
+
+            const catalog = await this.fetchPublicCatalog();
+            const items = catalog.filter(c => c.type === dbType);
+
+            const renderList = (query = '') => {
+                const listEl = document.getElementById('rig-picker-list');
+                if (!listEl) return;
+                const q = query.trim().toLowerCase();
+                const filtered = q ? items.filter(i => i.name.toLowerCase().includes(q)) : items;
+
+                if (filtered.length === 0) {
+                    listEl.innerHTML = '<div class="rig-picker-empty">Ничего не найдено</div>';
+                    return;
+                }
+
+                listEl.innerHTML = filtered.map(item => {
+                    const incompat = this.getCompatibilityReason(slotId, item);
+                    const priceStr = item.price ? `${Number(item.price).toLocaleString('ru-RU')} ₽` : '—';
+                    const tags = [item.condition_label, item.socket, item.ram_type].filter(Boolean).join(' • ');
+                    return `
+                        <button type="button" class="rig-picker-item ${incompat ? 'incompatible' : ''}"
+                            ${incompat ? 'disabled' : `onclick="SkyrexRig.selectComponent('${slotId}', ${item.id})"`}>
+                            <div class="rig-picker-item-main">
+                                <div class="rig-picker-item-name">${this.escapeHtml(item.name)}</div>
+                                <div class="rig-picker-item-meta">${this.escapeHtml(tags)}</div>
+                                ${incompat ? `<div class="rig-picker-incompat">${this.escapeHtml(incompat)}</div>` : ''}
+                            </div>
+                            <div class="rig-picker-item-price">${this.escapeHtml(priceStr)}</div>
+                        </button>
+                    `;
+                }).join('');
+            };
+
+            renderList();
+            const searchInput = document.getElementById('rig-picker-search');
+            if (searchInput) {
+                searchInput.addEventListener('input', (e) => renderList(e.target.value));
+            }
+        },
+
+        selectComponent(slotId, itemId) {
+            if (!this.publicCatalog) return;
+            const item = this.publicCatalog.find(c => c.id === itemId);
+            if (!item) return;
+
+            this.state.isCustomized = true;
+            this.state.budget_label = "Ручной подбор";
+            this.state.items[slotId] = {
+                ...this.state.items[slotId],
+                name: item.name,
+                price: String(item.price),
+                shop: item.condition_label || "Медиана",
+                url: "",
+                tag: [item.socket, item.ram_type, item.condition_label].filter(Boolean).join(" • ") || "Медиана",
+                meta: {
+                    socket: item.socket || null,
+                    ram_type: item.ram_type || null,
+                    ram_types: item.ram_types || null
+                }
+            };
+
+            let sum = 0;
+            Object.values(this.state.items).forEach(itm => {
+                if (itm.price && itm.price !== "?") {
+                    const p = parseInt(String(itm.price).replace(/\D/g, ''), 10);
+                    if (!isNaN(p) && p > 0) sum += p;
+                }
+            });
+            this.state.total = sum > 0 ? String(sum) : "?";
+            localStorage.setItem("skyrex_active_build", JSON.stringify(this.state));
+
+            const modal = document.getElementById('rig-picker-modal');
+            if (modal) modal.classList.remove('active');
+
+            this.playScanAnimation();
+            this.render();
+        },
+
+        resetBuild() {
+            this.state = JSON.parse(JSON.stringify(INITIAL_EMPTY_BUILD));
+            localStorage.removeItem("skyrex_active_build");
+            this.render();
+        },
+
+        optimizeWithAI() {
+            const parts = Object.values(this.state.items || {})
+                .filter(i => i.name && i.name !== '?')
+                .map(i => `${i.category}: ${i.name} (${i.price} руб.)`);
+
+            const promptText = parts.length > 0
+                ? `Оптимизируй мою ручную сборку и подбери лучшие новые и б/у комплектующие:\n${parts.join('\n')}`
+                : `Собери оптимальный игровой ПК под мой бюджет с лучшим соотношением цены и производительности.`;
+
+            if (window.SkyrexAuth && !window.SkyrexAuth.currentUser) {
+                const input = document.getElementById('chat-input');
+                if (input) input.value = promptText;
+                window.SkyrexAuth.openAuthModal();
+                return;
+            }
+
+            const input = document.getElementById('chat-input');
+            const sendBtn = document.getElementById('send-btn');
+            if (input) {
+                input.value = promptText;
+                input.focus();
+                if (sendBtn) sendBtn.click();
             }
         }
     };
