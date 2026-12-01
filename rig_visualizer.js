@@ -232,7 +232,7 @@
                     <div class="pc-rig-footer">
                         <div class="pc-rig-footer-info">
                             <span class="rig-info-icon">💡</span>
-                            <span>Нажмите на любую деталь для ручного выбора по медианной цене. <strong>SKYREX AI</strong> подберёт конкретные новые и б/у комплектующие, сбалансирует CPU/GPU и проверит мощность БП.</span>
+                            <span>Нажмите <strong>✏️ Заменить</strong> на любой детали для выбора по средней цене. <strong>SKYREX AI</strong> подберёт конкретные новые и б/у комплектующие, сбалансирует CPU/GPU и проверит мощность БП.</span>
                         </div>
                         <div class="pc-rig-footer-actions">
                             <button type="button" class="rig-btn-secondary" onclick="SkyrexRig.resetBuild()" title="Сбросить выбранные детали">Сбросить</button>
@@ -243,7 +243,7 @@
             `;
 
             // Bind click on component cards to open manual picker (unless clicking an external link)
-            document.querySelectorAll('.rig-comp-card[data-part]').forEach(card => {
+            document.querySelectorAll('.pc-part-card[data-part]').forEach(card => {
                 card.style.cursor = 'pointer';
                 card.addEventListener('click', (e) => {
                     if (e.target.closest('a')) return;
@@ -517,14 +517,16 @@
                         </div>
                         <div class="part-card-right">
                             <span class="part-card-price">${safePrice}</span>
-                            ${!isPlaceholder && safeUrl ? `
-                                <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="part-card-link-btn" title="Перейти к товару">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                                        <line x1="7" y1="17" x2="17" y2="7"></line>
-                                        <polyline points="7 7 17 7 17 17"></polyline>
-                                    </svg>
-                                </a>
-                            ` : ''}
+                            <div class="part-card-actions">
+                                <button type="button" class="part-card-edit-btn" title="Заменить компонент вручную">
+                                    ${isPlaceholder ? 'Выбрать' : '✏️ Заменить'}
+                                </button>
+                                ${!isPlaceholder && safeUrl ? `
+                                    <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="part-card-link-btn" title="Открыть страницу товара">
+                                        ↗
+                                    </a>
+                                ` : ''}
+                            </div>
                         </div>
                     </div>
                 `;
@@ -1016,7 +1018,7 @@
                 <div class="rig-picker-dialog">
                     <div class="rig-picker-header">
                         <div>
-                            <span class="rig-picker-badge">Медианные цены • Без подписки</span>
+                            <span class="rig-picker-badge">Средние цены • Без подписки</span>
                             <h3>${this.escapeHtml(slotMeta.icon)} Выбор: ${this.escapeHtml(slotMeta.category)}</h3>
                         </div>
                         <button type="button" class="rig-picker-close" onclick="document.getElementById('rig-picker-modal').classList.remove('active')">&times;</button>
