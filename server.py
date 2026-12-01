@@ -139,31 +139,47 @@ except Exception as _e:
 
 # 2. Hardware specs detector & budget extractor
 def extract_budget(text: str) -> Optional[int]:
-    """Extracts target PC build budget from user prompt (e.g., '500 000 руб', '150к', 'бюджет 70000')."""
+    """Extracts target PC build budget from user prompt (e.g., '500 000 руб', '150к', 'бюджет 70000').
+    For manual build optimization prompts, programmatically sums all component prices instead of
+    mistaking a single component's price in parentheses for the total budget.
+    """
     if not text:
         return None
     t = text.lower().replace(',', '.')
-    
-    # 1. Patterns like '500к', '500 k', '500 тыс', '500тысяч'
-    m_k = re.search(r'(\d+(?:\.\d+)?)\s*(?:к|k|тыс|тысяч)\b', t)
-    if m_k:
-        val = float(m_k.group(1)) * 1000
-        if 3000 <= val <= 10000000:
-            return int(val)
-            
-    # 2. Keywords followed by number: 'бюджет 500 000', 'на 500 000', 'за 500 000', 'до 500 000'
-    m_kw = re.search(r'(?:бюджет(?:ом)?|на|за|до|около|сумму|сумма|стоимост[ьюи])\s*:?\s*(\d[\d\s]{2,}\d|\d{4,})\s*(?:руб|р)?', t)
+
+    # 1. Explicit budget keywords: 'бюджет 500 000', 'на 500 000', 'за 500 000', 'до 500 000', 'общая стоимость ...'
+    m_kw = re.search(r'(?:бюджет(?:ом)?|общая\s+стоимость(?:\s+моей\s+сборки)?|итого|на|за|до|около|сумму|сумма|стоимост[ьюи])\s*:?\s*(\d[\d\s\xa0]{2,}\d|\d{4,})\s*(?:₽|руб|р)?', t)
     if m_kw:
-        cleaned = re.sub(r'\s+', '', m_kw.group(1))
+        cleaned = re.sub(r'[\s\xa0]+', '', m_kw.group(1))
         if cleaned.isdigit():
             val = int(cleaned)
             if 3000 <= val <= 10000000:
                 return val
 
-    # 3. Standalone numbers followed by 'руб' / 'р'
-    m_rub = re.search(r'(\d[\d\s]{2,}\d|\d{4,})\s*(?:руб|рублей|р\b)', t)
+    # 2. Patterns like '500к', '500 k', '500 тыс', '500тысяч'
+    m_k = re.search(r'(\d+(?:\.\d+)?)\s*(?:к|k|тыс|тысяч)\b', t)
+    if m_k:
+        val = float(m_k.group(1)) * 1000
+        if 3000 <= val <= 10000000:
+            return int(val)
+
+    # 3. Manual build list: programmatically sum all component prices in parentheses
+    #    e.g. "Процессор: AMD Ryzen 5 5600 (9 000 ₽ руб.)"
+    comp_prices = re.findall(
+        r'(?:процессор|видеокарта|материнская\s+плата|оперативная\s+память|ssd|накопитель|кулер|блок\s+питания|корпус)[^:\n]*:\s*[^\n]*?\(\s*(\d[\d\s\xa0]{2,}\d|\d{4,})\s*(?:₽|руб|р)',
+        t,
+        re.IGNORECASE
+    )
+    if len(comp_prices) >= 2:
+        total_manual = sum(int(re.sub(r'[\s\xa0]+', '', p)) for p in comp_prices if re.sub(r'[\s\xa0]+', '', p).isdigit())
+        if 3000 <= total_manual <= 10000000:
+            return total_manual
+
+    # 4. Standalone numbers followed by 'руб' / 'р' (excluding numbers inside parentheses)
+    t_no_parens = re.sub(r'\([^)]*\)', ' ', t)
+    m_rub = re.search(r'(\d[\d\s\xa0]{2,}\d|\d{4,})\s*(?:₽|руб|рублей|р\b)', t_no_parens)
     if m_rub:
-        cleaned = re.sub(r'\s+', '', m_rub.group(1))
+        cleaned = re.sub(r'[\s\xa0]+', '', m_rub.group(1))
         if cleaned.isdigit():
             val = int(cleaned)
             if 3000 <= val <= 10000000:
@@ -2163,6 +2179,14 @@ def build_system_instruction(dynamic_context="", user_message="", history=None, 
                 "🔵 КЛИЕНТ ВЫБРАЛ СТРОГО НОВЫЕ КОМПЛЕКТУЮЩИЕ ИЗ МАГАЗИНА:\n"
                 "Сформируй сборку ИСКЛЮЧИТЕЛЬНО из новых комплектующих (Wildberries, ОнлайнТрейд, DNS). КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО использовать Авито и Б/У позиции!\n"
                 "Строго соблюдай все 8 нумерованных позиций, точный бюджет и корпус ТОЛЬКО бренда XASTRA!"
+            )
+
+        if used_decision is not None and "оптимизируй мою ручную сборку" in (user_message or "").lower():
+            prompt_sections.append(
+                "🔧 РЕЖИМ ОПТИМИЗАЦИИ РУЧНОЙ СБОРКИ КЛИЕНТА:\n"
+                "Клиент передал свою текущую конфигурацию из визуализатора. Проанализируй её: "
+                "если клиент заменил компонент (например, видеокарту) или спросил, что лучше — честно оцени замену, "
+                "сохрани совместимую основу и оптимизируй сборку в рамках её суммарного бюджета (не сбрасывая класс ПК к более дешёвому)."
             )
 
         if used_decision is not None and user_ssd_cap:

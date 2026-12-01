@@ -1117,12 +1117,20 @@
         },
 
         optimizeWithAI() {
+            let totalSum = 0;
             const parts = Object.values(this.state.items || {})
                 .filter(i => i.name && i.name !== '?')
-                .map(i => `${i.category}: ${i.name} (${i.price} руб.)`);
+                .map(i => {
+                    const digits = String(i.price || '').replace(/\D/g, '');
+                    const num = digits ? parseInt(digits, 10) : 0;
+                    if (num > 0) totalSum += num;
+                    const priceStr = num > 0 ? `${num.toLocaleString('ru-RU')} руб.` : '?';
+                    return `${i.category}: ${i.name} (${priceStr})`;
+                });
 
+            const totalLine = totalSum > 0 ? `\nОбщая стоимость моей сборки: ${totalSum.toLocaleString('ru-RU')} руб.` : '';
             const promptText = parts.length > 0
-                ? `Оптимизируй мою ручную сборку и подбери лучшие новые и б/у комплектующие:\n${parts.join('\n')}`
+                ? `Оптимизируй мою ручную сборку и подбери лучшие новые и б/у комплектующие:\n${parts.join('\n')}${totalLine}`
                 : `Собери оптимальный игровой ПК под мой бюджет с лучшим соотношением цены и производительности.`;
 
             if (window.SkyrexAuth && !window.SkyrexAuth.currentUser) {
@@ -1133,7 +1141,7 @@
             }
 
             const input = document.getElementById('chat-input');
-            const sendBtn = document.getElementById('send-btn');
+            const sendBtn = document.getElementById('chat-send-btn');
             if (input) {
                 input.value = promptText;
                 input.focus();
