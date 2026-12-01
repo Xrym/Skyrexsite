@@ -101,19 +101,36 @@ def calculate_component_median_from_db(
         q_lower = query_or_chip.lower().strip()
         cat_lower = category.lower().strip() if category else ""
 
-        # For PSUs, coolers, cases: use retail catalog products (Wildberries, ОнлайнТрейд)
-        # For used core components (CPU, GPU, RAM, Motherboard, SSD): prioritize Avito
+        # Strictly disallow used medians for new-only categories (PSU, Cooler, Case)
+        if cat_lower in ("psu", "cooler", "case") and condition == "used":
+            return None
+
+        # Enforce component source matrix per category:
+        # - gpu, ram: Avito (used) or Wildberries (new)
+        # - cpu: Wildberries (new) or Avito (used)
+        # - ssd: Wildberries, Avito (used), ОнлайнТрейд
+        # - motherboard: Wildberries, Avito (used), DNS
+        # - psu, cooler, case: strictly ОнлайнТрейд or Wildberries (new only)
         query_sql = """
             SELECT name, category, price, shop, url 
             FROM products 
             WHERE price >= 500 AND price <= 500000
         """
         sql_params = []
-        if condition == "new":
-            query_sql += " AND shop NOT LIKE '%Авито%' AND url NOT LIKE '%avito%'"
+        if cat_lower in ("psu", "cooler", "case"):
+            query_sql += " AND shop IN ('ОнлайнТрейд', 'Wildberries') AND url NOT LIKE '%avito%'"
+        elif condition == "new":
+            if cat_lower in ("gpu", "ram", "cpu"):
+                query_sql += " AND shop = 'Wildberries'"
+            elif cat_lower == "ssd":
+                query_sql += " AND shop IN ('Wildberries', 'ОнлайнТрейд')"
+            elif cat_lower == "motherboard":
+                query_sql += " AND shop IN ('Wildberries', 'DNS')"
+            else:
+                query_sql += " AND shop NOT LIKE '%Авито%' AND url NOT LIKE '%avito%'"
         elif condition == "used":
             query_sql += " AND (shop LIKE '%Авито%' OR url LIKE '%avito%')"
-        elif cat_lower not in ("psu", "cooler", "case"):
+        else:
             query_sql += " AND (shop LIKE '%Авито%' OR url LIKE '%avito%')"
 
         if cat_lower:
@@ -345,6 +362,13 @@ def sync_all_database_medians(db_path: str = "catalog.db") -> Dict[str, Any]:
     """
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
+
+    # Strictly purge any stale 'used' medians for new-only categories (PSU, Cooler, Case)
+    cur.execute("""
+        DELETE FROM median_prices
+        WHERE lower(trim(type)) IN ('psu', 'cooler', 'case')
+          AND COALESCE(condition, 'used') = 'used'
+    """)
 
     cur.execute("SELECT id, type, componentname, price FROM median_prices WHERE COALESCE(condition, 'used') = 'used'")
     median_rows = cur.fetchall()

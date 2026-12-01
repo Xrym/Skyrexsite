@@ -805,32 +805,35 @@
                             price = !isNaN(numP) ? numP.toLocaleString('ru-RU') + " ₽" : mPrice[1].trim() + " ₽";
                         }
 
-                        // Detect Shop
+                        // Detect Shop (strictly adhering to Skyrex source matrix)
+                        const isNewOnlySlot = (cat.key === 'psu' || cat.key === 'cooler' || cat.key === 'case');
                         let shop = "";
                         if (url.includes("wildberries.ru")) shop = "Wildberries";
                         else if (url.includes("onlinetrade.ru")) shop = "ОнлайнТрейд";
-                        else if (url.includes("dns-shop.ru")) shop = "DNS";
-                        else if (url.includes("avito.ru")) shop = "Авито (Б/У)";
+                        else if (url.includes("dns-shop.ru") && !isNewOnlySlot) shop = "DNS";
+                        else if (url.includes("avito.ru") && !isNewOnlySlot) shop = "Авито (Б/У)";
 
                         if (!shop) {
                             if (/wildberries|вайлдберриз|\bwb\b/i.test(lineClean)) shop = "Wildberries";
                             else if (/онлайнтрейд|онлайн-трейд|onlinetrade/i.test(lineClean)) shop = "ОнлайнТрейд";
-                            else if (/dns|днс/i.test(lineClean)) shop = "DNS";
-                            else if (/авито|avito|\(б\/у\)/i.test(lineClean)) shop = "Авито (Б/У)";
-                            else if (/\(новый\)|(?:\bновый\b)/i.test(lineClean)) shop = "ОнлайнТрейд";
+                            else if (/dns|днс/i.test(lineClean) && !isNewOnlySlot) shop = "DNS";
+                            else if (/авито|avito|\(б\/у\)/i.test(lineClean) && !isNewOnlySlot) shop = "Авито (Б/У)";
                             else if (cat.key === 'case') shop = "Wildberries";
-                            else if (cat.key === 'cooler') shop = "ОнлайнТрейд";
+                            else if (cat.key === 'cooler' || cat.key === 'psu') shop = "ОнлайнТрейд";
+                            else if (/\(новый\)|(?:\bновый\b)/i.test(lineClean)) shop = "Wildberries";
+                            else if (cat.key === 'cpu') shop = "Wildberries";
                             else shop = "Авито (Б/У)";
                         }
 
                         const currentPart = this.state.items[cat.key] || {};
-                        let searchUrl = url;
+                        let searchUrl = (isNewOnlySlot && url.includes("avito.ru")) ? "" : url;
                         const cleanItemName = (name || currentPart.name || "")
                             .replace(/<[^>]+>/g, "")
                             .replace(/\(Б\/У\)/gi, "")
                             .replace(/\(б\/у\)/gi, "")
                             .replace(/\(Новый\)/gi, "")
                             .replace(/\(новый\)/gi, "")
+                            .replace(/(?:\s+на)?\s*Авито/gi, "")
                             .trim();
                         if (!searchUrl && cleanItemName && cleanItemName !== "?") {
                             const enc = encodeURIComponent(cleanItemName);
@@ -840,7 +843,7 @@
                             else searchUrl = `https://www.avito.ru/all?q=${enc}`;
                         }
 
-                        let finalPartName = name || currentPart.name;
+                        let finalPartName = isNewOnlySlot ? cleanItemName : (name || currentPart.name);
                         if (cat.key === 'psu' && finalPartName) {
                             finalPartName = finalPartName.replace(/deepcool\s+gamerstorm/gi, 'GamerStorm').replace(/deepcool\s*(pf[- ]?\d+[xd]?)/gi, 'GamerStorm $1');
                         }

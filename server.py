@@ -221,6 +221,54 @@ def detect_hardware_specs(product: dict) -> dict:
 # High-concurrency cached minimum prices per hardware category (TTL: 10 minutes)
 _MARKET_MINS_CACHE: Dict[tuple, Dict[str, Any]] = {}
 
+CATEGORY_ALLOWED_SHOPS: Dict[str, tuple] = {
+    "gpu": ("Авито", "Wildberries"),
+    "ram": ("Авито", "Wildberries"),
+    "cpu": ("Wildberries", "Авито"),
+    "ssd": ("Wildberries", "Авито", "ОнлайнТрейд"),
+    "motherboard": ("Wildberries", "Авито", "DNS"),
+    "psu": ("ОнлайнТрейд", "Wildberries"),
+    "case": ("ОнлайнТрейд", "Wildberries"),
+    "cooler": ("ОнлайнТрейд", "Wildberries"),
+}
+
+NEW_ONLY_CATEGORIES = {"psu", "case", "cooler"}
+
+
+def is_shop_allowed_for_category(category: str, shop: str, used_decision: Optional[str] = None) -> bool:
+    """Checks whether a shop is permitted for a given hardware category under the source matrix."""
+    cat = (category or "").strip().lower()
+    shop_l = (shop or "").strip().lower()
+    if cat in NEW_ONLY_CATEGORIES and ("авито" in shop_l or "avito" in shop_l):
+        return False
+    if used_decision == "new" and ("авито" in shop_l or "avito" in shop_l):
+        return False
+    allowed = CATEGORY_ALLOWED_SHOPS.get(cat)
+    if not allowed:
+        return True
+    return any(s.lower() in shop_l for s in allowed)
+
+
+def get_category_shop_filter_sql(category: str, used_decision: Optional[str] = None) -> str:
+    """Returns SQL AND clause enforcing allowed stores for the hardware category."""
+    cat = (category or "").strip().lower()
+    allowed = CATEGORY_ALLOWED_SHOPS.get(cat)
+    if not allowed:
+        return " AND shop NOT LIKE '%Авито%' " if used_decision == "new" else ""
+    clauses = []
+    for s in allowed:
+        if s == "Авито":
+            if cat in NEW_ONLY_CATEGORIES or used_decision == "new":
+                continue
+            clauses.append("shop LIKE '%Авито%'")
+        else:
+            clauses.append(f"shop = '{s}'")
+    if not clauses:
+        return " AND 1=0 "
+    extra = " AND shop NOT LIKE '%Авито%' " if (cat in NEW_ONLY_CATEGORIES or used_decision == "new") else ""
+    return f" AND ({' OR '.join(clauses)}){extra}"
+
+
 def get_cached_market_mins(conn, used_decision: Optional[str] = None, user_ssd_cap: Optional[int] = None) -> Dict[str, int]:
     cache_key = (used_decision, user_ssd_cap)
     now = time.time()
@@ -229,11 +277,11 @@ def get_cached_market_mins(conn, used_decision: Optional[str] = None, user_ssd_c
         return dict(cached["data"])
 
     market_mins = {}
-    shop_clause = " AND shop NOT LIKE '%Авито%'" if used_decision == 'new' else ""
     for cat in ['cpu', 'gpu', 'motherboard', 'ram', 'ssd', 'psu', 'cooler', 'case']:
+        shop_clause = get_category_shop_filter_sql(cat, used_decision)
         if cat == 'case':
             row_min = conn.execute(
-                "SELECT MIN(price) FROM products WHERE category = 'case' AND (name LIKE '%XASTRA%' OR name LIKE '%xastra%') AND price >= 500 AND available = 1"
+                f"SELECT MIN(price) FROM products WHERE category = 'case' AND (name LIKE '%XASTRA%' OR name LIKE '%xastra%') {shop_clause} AND price >= 500 AND available = 1"
             ).fetchone()
         elif cat == 'cooler':
             row_min = conn.execute(
@@ -343,12 +391,11 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
     # If this is a build request with budget, filter out specific results that exceed realistic GPU/core budget
     if budget and is_build_request:
         specific_results = [p for p in specific_results if p.get('price', 0) <= budget]
-    if used_decision == 'new':
-        specific_results = [p for p in specific_results if 'Авито' not in p.get('shop', '')]
-    # Enforce strictly XASTRA cases only
+    # Enforce source matrix & strictly XASTRA cases only
     specific_results = [
-        p for p in specific_results 
-        if p.get('category') != 'case' or ('xastra' in p.get('name', '').lower())
+        p for p in specific_results
+        if is_shop_allowed_for_category(p.get('category', ''), p.get('shop', ''), used_decision)
+        and (p.get('category') != 'case' or ('xastra' in p.get('name', '').lower()))
     ]
 
     cat_items = []
@@ -392,7 +439,8 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
                 max_cooler_price = 9999999
                 max_case_price = 9999999
 
-            # A. Select Candidate GPUs fitting budget (accessible value first, filter office display adapters)
+            # A. Select Candidate GPUs fitting budget (strictly Авито & Wildberries only)
+            gpu_shop_filter = get_category_shop_filter_sql('gpu', used_decision)
             gpu_junk_filter = (
                 " AND name NOT LIKE '%GT210%' AND name NOT LIKE '%GT 210%' "
                 " AND name NOT LIKE '%GT710%' AND name NOT LIKE '%GT 710%' "
@@ -404,17 +452,17 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
                 " AND name NOT LIKE '%нерабоч%' AND name NOT LIKE '%под ремонт%' AND name NOT LIKE '%на запчаст%' "
             )
             all_gpus = [dict(r) for r in conn.execute(
-                f"SELECT * FROM products WHERE category = 'gpu' AND price >= ? AND price <= ? {gpu_junk_filter} {new_filter} ORDER BY price ASC",
+                f"SELECT * FROM products WHERE category = 'gpu' AND price >= ? AND price <= ? {gpu_junk_filter} {gpu_shop_filter} ORDER BY price ASC",
                 (min_gpu_price, max_gpu_price)
             ).fetchall()]
             if not all_gpus:
                 all_gpus = [dict(r) for r in conn.execute(
-                    f"SELECT * FROM products WHERE category = 'gpu' AND price <= ? {gpu_junk_filter} {new_filter} ORDER BY price ASC LIMIT 20",
+                    f"SELECT * FROM products WHERE category = 'gpu' AND price <= ? {gpu_junk_filter} {gpu_shop_filter} ORDER BY price ASC LIMIT 20",
                     (max_gpu_price,)
                 ).fetchall()]
             if not all_gpus:
                 all_gpus = [dict(r) for r in conn.execute(
-                    f"SELECT * FROM products WHERE category = 'gpu' {gpu_junk_filter} {new_filter} ORDER BY price ASC LIMIT 20"
+                    f"SELECT * FROM products WHERE category = 'gpu' {gpu_junk_filter} {gpu_shop_filter} ORDER BY price ASC LIMIT 20"
                 ).fetchall()]
             
             # Sample across catalog percentiles up to max_gpu_price (from budget value to top performer)
@@ -426,7 +474,8 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
                 raw_gpus = all_gpus
             cat_items.extend(enrich_and_rank_products(raw_gpus, expert_components, limit=8))
 
-            # B. Select Candidate CPUs fitting budget (stepped spread, standalone CPUs only)
+            # B. Select Candidate CPUs fitting budget (Wildberries priority + Авито, standalone CPUs only)
+            cpu_shop_filter = get_category_shop_filter_sql('cpu', used_decision)
             cpu_filter_threadripper = " AND name NOT LIKE '%Threadripper%' " if (not budget or budget < 1000000) else ""
             cpu_filter_bundle = (
                 " AND name NOT LIKE '%комплект%' "
@@ -460,21 +509,28 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
             )
 
             all_cpus = [dict(r) for r in conn.execute(
-                f"SELECT * FROM products WHERE category = 'cpu' AND price >= ? AND price <= ? {cpu_filter_threadripper} {cpu_filter_bundle} {new_filter} ORDER BY price ASC",
+                f"SELECT * FROM products WHERE category = 'cpu' AND price >= ? AND price <= ? {cpu_filter_threadripper} {cpu_filter_bundle} {cpu_shop_filter} ORDER BY CASE WHEN shop = 'Wildberries' THEN 0 ELSE 1 END, price ASC",
                 (min_cpu_price, max_cpu_price)
             ).fetchall()]
             if not all_cpus:
                 all_cpus = [dict(r) for r in conn.execute(
-                    f"SELECT * FROM products WHERE category = 'cpu' AND price <= ? {cpu_filter_threadripper} {cpu_filter_bundle} {new_filter} ORDER BY price ASC",
+                    f"SELECT * FROM products WHERE category = 'cpu' AND price <= ? {cpu_filter_threadripper} {cpu_filter_bundle} {cpu_shop_filter} ORDER BY CASE WHEN shop = 'Wildberries' THEN 0 ELSE 1 END, price ASC",
                     (max_cpu_price,)
                 ).fetchall()]
             if not all_cpus:
-                all_cpus = [dict(r) for r in conn.execute(f"SELECT * FROM products WHERE category = 'cpu' {cpu_filter_threadripper} {cpu_filter_bundle} {new_filter} ORDER BY price ASC LIMIT 20").fetchall()]
+                all_cpus = [dict(r) for r in conn.execute(f"SELECT * FROM products WHERE category = 'cpu' {cpu_filter_threadripper} {cpu_filter_bundle} {cpu_shop_filter} ORDER BY CASE WHEN shop = 'Wildberries' THEN 0 ELSE 1 END, price ASC LIMIT 20").fetchall()]
 
             if len(all_cpus) > 7:
-                step_c = len(all_cpus) - 1
-                percentiles_c = [0, step_c // 5, 2 * step_c // 5, 3 * step_c // 5, 4 * step_c // 5, step_c]
-                raw_cpus = [all_cpus[i] for i in percentiles_c]
+                wb_cpus = [c for c in all_cpus if c.get("shop") == "Wildberries"]
+                other_cpus = [c for c in all_cpus if c.get("shop") != "Wildberries"]
+                other_cpus.sort(key=lambda x: x.get("price", 0))
+                raw_cpus = list(wb_cpus[:3])
+                if other_cpus:
+                    step_c = len(other_cpus) - 1
+                    percentiles_c = [0, step_c // 4, 2 * step_c // 4, 3 * step_c // 4, step_c]
+                    for idx_c in percentiles_c:
+                        if other_cpus[idx_c] not in raw_cpus:
+                            raw_cpus.append(other_cpus[idx_c])
             else:
                 raw_cpus = all_cpus
 
@@ -488,7 +544,8 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
                 if specs["socket"]:
                     candidate_sockets.add(specs["socket"])
 
-            # D. Select Motherboards matching candidate sockets (partitioned per socket to guarantee 100% compatibility)
+            # D. Select Motherboards matching candidate sockets (Wildberries, Авито, DNS)
+            mb_shop_filter = get_category_shop_filter_sql('motherboard', used_decision)
             selected_mbs = []
             target_sockets_list = list(candidate_sockets) if candidate_sockets else ["AM4", "LGA 1700"]
             is_zen1 = bool(
@@ -514,12 +571,12 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
                 if socket_kw:
                     sql_kw = " OR ".join(["name LIKE ?"] * len(socket_kw))
                     rows = [dict(r) for r in conn.execute(
-                        f"SELECT * FROM products WHERE category = 'motherboard' AND price <= ? AND ({sql_kw}) {new_filter} ORDER BY price ASC LIMIT 20",
+                        f"SELECT * FROM products WHERE category = 'motherboard' AND price <= ? AND ({sql_kw}) {mb_shop_filter} ORDER BY CASE WHEN shop = 'Wildberries' THEN 0 WHEN shop LIKE '%Авито%' THEN 1 ELSE 2 END, price ASC LIMIT 20",
                         [max_mb_price] + socket_kw
                     ).fetchall()]
                     if not rows:
                         rows = [dict(r) for r in conn.execute(
-                            f"SELECT * FROM products WHERE category = 'motherboard' AND ({sql_kw}) {new_filter} ORDER BY price ASC LIMIT 20",
+                            f"SELECT * FROM products WHERE category = 'motherboard' AND ({sql_kw}) {mb_shop_filter} ORDER BY CASE WHEN shop = 'Wildberries' THEN 0 WHEN shop LIKE '%Авито%' THEN 1 ELSE 2 END, price ASC LIMIT 20",
                             socket_kw
                         ).fetchall()]
                     compatible = []
@@ -536,7 +593,8 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
 
             cat_items.extend(selected_mbs)
 
-            # E. Detect RAM Types required by selected compatible motherboards
+            # E. Detect RAM Types required by selected compatible motherboards (strictly Авито priority + Wildberries)
+            ram_shop_filter = get_category_shop_filter_sql('ram', used_decision)
             required_ram_types = set(mb.get("detected_ram") for mb in selected_mbs if mb.get("detected_ram"))
             if not required_ram_types:
                 required_ram_types = {"DDR4"}
@@ -562,12 +620,12 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
             for r_type in required_ram_types:
                 kw = "%ddr5%" if r_type == "DDR5" else "%ddr4%"
                 rows = [dict(r) for r in conn.execute(
-                    f"SELECT * FROM products WHERE category = 'ram' AND name LIKE ? AND price <= ? {new_filter} ORDER BY price ASC LIMIT 30",
+                    f"SELECT * FROM products WHERE category = 'ram' AND name LIKE ? AND price <= ? {ram_shop_filter} ORDER BY CASE WHEN shop LIKE '%Авито%' THEN 0 ELSE 1 END, price ASC LIMIT 30",
                     (kw, max_ram_price)
                 ).fetchall()]
                 if not rows:
                     rows = [dict(r) for r in conn.execute(
-                        f"SELECT * FROM products WHERE category = 'ram' AND name LIKE ? {new_filter} ORDER BY price ASC LIMIT 30",
+                        f"SELECT * FROM products WHERE category = 'ram' AND name LIKE ? {ram_shop_filter} ORDER BY CASE WHEN shop LIKE '%Авито%' THEN 0 ELSE 1 END, price ASC LIMIT 30",
                         (kw,)
                     ).fetchall()]
                 filtered_r = []
@@ -579,13 +637,18 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
                     r["detected_capacity"] = cap
                     r["detected_ram"] = r_type
                     filtered_r.append(r)
-                # Sort: largest capacity first, then lowest price (maximum volume per ruble)
-                filtered_r.sort(key=lambda x: (-x.get("detected_capacity", 16), x.get("price", 0)))
+                # Sort: largest capacity first, then Avito priority (when allowed), then lowest price
+                filtered_r.sort(key=lambda x: (
+                    -x.get("detected_capacity", 16),
+                    0 if ('Авито' in x.get('shop', '') and used_decision != 'new') else 1,
+                    x.get("price", 0)
+                ))
                 selected_rams.extend(enrich_and_rank_products(filtered_r, expert_components, limit=3, sort_by_price_desc=None))
 
             cat_items.extend(selected_rams)
 
-            # F. Select PSUs fitting budget (whitelisted customer models: Powercase, GamerStorm PF >=600W, 1STPLAYER NGDP)
+            # F. Select PSUs fitting budget (STRICTLY NEW from ОнлайнТрейд / Wildberries; whitelisted models)
+            psu_shop_filter = get_category_shop_filter_sql('psu', used_decision)
             has_flagship_gpu = any(
                 any(k in g.get("name", "").upper() for k in ["5080", "5090", "4080", "4090", "3080", "3090", "7900 XTX", "7900XTX", "7900 XT"])
                 for g in raw_gpus
@@ -603,11 +666,11 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
                     )
                 """
             raw_psus = [dict(r) for r in conn.execute(
-                f"SELECT * FROM products WHERE category = 'psu' AND price <= ? {psu_whitelist} {new_filter} ORDER BY price ASC LIMIT 20",
+                f"SELECT * FROM products WHERE category = 'psu' AND price <= ? {psu_whitelist} {psu_shop_filter} ORDER BY price ASC LIMIT 20",
                 (max_psu_price,)
             ).fetchall()]
             if not raw_psus:
-                raw_psus = [dict(r) for r in conn.execute(f"SELECT * FROM products WHERE category = 'psu' {psu_whitelist} {new_filter} ORDER BY price ASC LIMIT 20").fetchall()]
+                raw_psus = [dict(r) for r in conn.execute(f"SELECT * FROM products WHERE category = 'psu' {psu_whitelist} {psu_shop_filter} ORDER BY price ASC LIMIT 20").fetchall()]
             diverse_psus = []
             seen_p_ids = set()
             for p in sorted(raw_psus, key=lambda x: x.get("price", 0)):
@@ -624,7 +687,8 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
                         break
             cat_items.extend(diverse_psus if diverse_psus else enrich_and_rank_products(raw_psus, expert_components, limit=5))
 
-            # G. Select SSDs fitting budget (strictly authentic M.2 NVMe, no junk/broken/multi-item ads)
+            # G. Select SSDs fitting budget (Wildberries & Авито main, ОнлайнТрейд rare; strictly M.2 NVMe)
+            ssd_shop_filter = get_category_shop_filter_sql('ssd', used_decision)
             ssd_filter = (
                 " AND (name LIKE '%m.2%' OR name LIKE '%m2%' OR name LIKE '%nvme%') "
                 " AND name NOT LIKE '%sata%' "
@@ -646,24 +710,24 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
                 min_ssd_cap = user_ssd_cap
                 cap_filter = f" AND (name LIKE '%{user_ssd_cap}%' OR name LIKE '%1tb%' OR name LIKE '%1тб%' OR name LIKE '%2tb%' OR name LIKE '%2тб%') " if user_ssd_cap >= 1024 else f" AND (name LIKE '%{user_ssd_cap}%' OR name LIKE '%512%' OR name LIKE '%500%') "
                 raw_ssds = [dict(r) for r in conn.execute(
-                    f"SELECT * FROM products WHERE category = 'ssd' {ssd_filter} {cap_filter} {new_filter} AND price <= ? ORDER BY price ASC LIMIT 25",
+                    f"SELECT * FROM products WHERE category = 'ssd' {ssd_filter} {cap_filter} {ssd_shop_filter} AND price <= ? ORDER BY CASE WHEN shop = 'Wildberries' THEN 0 WHEN shop LIKE '%Авито%' THEN 1 ELSE 2 END, price ASC LIMIT 25",
                     (max_ssd_price,)
                 ).fetchall()]
                 if not raw_ssds:
                     # Keep user requested capacity even if slightly exceeding dynamic max_ssd_price
                     raw_ssds = [dict(r) for r in conn.execute(
-                        f"SELECT * FROM products WHERE category = 'ssd' {ssd_filter} {cap_filter} {new_filter} ORDER BY price ASC LIMIT 25"
+                        f"SELECT * FROM products WHERE category = 'ssd' {ssd_filter} {cap_filter} {ssd_shop_filter} ORDER BY CASE WHEN shop = 'Wildberries' THEN 0 WHEN shop LIKE '%Авито%' THEN 1 ELSE 2 END, price ASC LIMIT 25"
                     ).fetchall()]
             else:
                 min_ssd_cap = 256
                 # Provide a variety of SSD capacities (512GB, 1TB) so neural network can choose dynamically
                 raw_ssds = [dict(r) for r in conn.execute(
-                    f"SELECT * FROM products WHERE category = 'ssd' {ssd_filter} {new_filter} AND price <= ? ORDER BY price ASC LIMIT 30",
+                    f"SELECT * FROM products WHERE category = 'ssd' {ssd_filter} {ssd_shop_filter} AND price <= ? ORDER BY CASE WHEN shop = 'Wildberries' THEN 0 WHEN shop LIKE '%Авито%' THEN 1 ELSE 2 END, price ASC LIMIT 30",
                     (max_ssd_price,)
                 ).fetchall()]
                 if not raw_ssds:
                     raw_ssds = [dict(r) for r in conn.execute(
-                        f"SELECT * FROM products WHERE category = 'ssd' {ssd_filter} {new_filter} ORDER BY price ASC LIMIT 30"
+                        f"SELECT * FROM products WHERE category = 'ssd' {ssd_filter} {ssd_shop_filter} ORDER BY CASE WHEN shop = 'Wildberries' THEN 0 WHEN shop LIKE '%Авито%' THEN 1 ELSE 2 END, price ASC LIMIT 30"
                     ).fetchall()]
 
             def get_ssd_capacity(name):
@@ -691,8 +755,12 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
             if not valid_ssds:
                 valid_ssds = raw_ssds
 
-            # Sort candidate SSDs: highest capacity first, then lowest price (maximum volume for lowest price)
-            ranked_ssds = sorted(valid_ssds, key=lambda x: (-x["detected_capacity"], x.get("price", 0)))
+            # Sort candidate SSDs: highest capacity first, then WB/Avito before OT, then lowest price
+            ranked_ssds = sorted(valid_ssds, key=lambda x: (
+                -x["detected_capacity"],
+                0 if x.get("shop") == "Wildberries" else (1 if "Авито" in x.get("shop", "") else 2),
+                x.get("price", 0)
+            ))
 
             diverse_ssds = []
             seen_ids = set()
@@ -714,7 +782,8 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
 
             cat_items.extend(enrich_and_rank_products(diverse_ssds, expert_components, limit=6, sort_by_price_desc=None))
 
-            # H. Select Coolers fitting budget
+            # H. Select Coolers fitting budget (STRICTLY NEW from ОнлайнТрейд / Wildberries)
+            cooler_shop_filter = get_category_shop_filter_sql('cooler', used_decision)
             cooler_filter = (
                 "WHERE category = 'cooler' "
                 "AND name NOT LIKE '%звуков%' AND url NOT LIKE '%zvukovye_karty%' AND name NOT LIKE '%audio%' "
@@ -729,7 +798,7 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
             if has_hot_cpu:
                 # Hot & flagship CPUs strictly require dual-tower coolers or AIO
                 row_min_dual = conn.execute(
-                    "SELECT MIN(price) FROM products WHERE category = 'cooler' AND (name LIKE '%AK620%' OR name LIKE '%AG620%' OR name LIKE '%PEERLESS%' OR name LIKE '%ASSASSIN%' OR name LIKE '%PHANTOM%' OR name LIKE '%СЖО%' OR name LIKE '%AIO%') AND price >= 500 AND available = 1"
+                    f"SELECT MIN(price) FROM products WHERE category = 'cooler' AND (name LIKE '%AK620%' OR name LIKE '%AG620%' OR name LIKE '%PEERLESS%' OR name LIKE '%ASSASSIN%' OR name LIKE '%PHANTOM%' OR name LIKE '%СЖО%' OR name LIKE '%AIO%') {cooler_shop_filter} AND price >= 500 AND available = 1"
                 ).fetchone()
                 min_cooler_price = int(row_min_dual[0]) if (row_min_dual and row_min_dual[0]) else 3500
                 cooler_filter += " AND (name LIKE '%AK620%' OR name LIKE '%AG620%' OR name LIKE '%PEERLESS%' OR name LIKE '%ASSASSIN%' OR name LIKE '%PHANTOM%' OR name LIKE '%FROZEN%' OR name LIKE '%AIO%' OR name LIKE '%СЖО%' OR price >= 4000) "
@@ -737,25 +806,26 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
                 min_cooler_price = market_mins.get('cooler', 683)
 
             raw_coolers = [dict(r) for r in conn.execute(
-                f"SELECT * FROM products {cooler_filter} {new_filter} AND price >= ? AND price <= ? ORDER BY price ASC LIMIT 20",
+                f"SELECT * FROM products {cooler_filter} {cooler_shop_filter} AND price >= ? AND price <= ? ORDER BY price ASC LIMIT 20",
                 (min_cooler_price, max_cooler_price)
             ).fetchall()]
             if not raw_coolers:
                 raw_coolers = [dict(r) for r in conn.execute(
-                    f"SELECT * FROM products {cooler_filter} {new_filter} AND price <= ? ORDER BY price ASC LIMIT 20",
+                    f"SELECT * FROM products {cooler_filter} {cooler_shop_filter} AND price <= ? ORDER BY price ASC LIMIT 20",
                     (max_cooler_price,)
                 ).fetchall()]
             cat_items.extend(enrich_and_rank_products(raw_coolers, expert_components, limit=5, sort_by_price_desc=False))
 
-            # I. Select Cases directly from catalog (strictly XASTRA brand only)
+            # I. Select Cases directly from catalog (strictly XASTRA brand, ОнлайнТрейд / Wildberries)
+            case_shop_filter = get_category_shop_filter_sql('case', used_decision)
             xastra_filter = " AND (name LIKE '%XASTRA%' OR name LIKE '%xastra%') "
             raw_cases = [dict(r) for r in conn.execute(
-                f"SELECT * FROM products WHERE category = 'case' {xastra_filter} AND price <= ? ORDER BY price ASC LIMIT 20",
+                f"SELECT * FROM products WHERE category = 'case' {xastra_filter} {case_shop_filter} AND price <= ? ORDER BY price ASC LIMIT 20",
                 (max_case_price,)
             ).fetchall()]
             if not raw_cases:
                 raw_cases = [dict(r) for r in conn.execute(
-                    f"SELECT * FROM products WHERE category = 'case' {xastra_filter} ORDER BY price ASC LIMIT 20"
+                    f"SELECT * FROM products WHERE category = 'case' {xastra_filter} {case_shop_filter} ORDER BY price ASC LIMIT 20"
                 ).fetchall()]
             if raw_cases:
                 cat_items.extend(enrich_and_rank_products(raw_cases, expert_components, limit=5, sort_by_price_desc=False))
@@ -889,15 +959,15 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
                 f"   - В строке 'Точная суммарная стоимость:' выведи математически точную сумму цен всех 8 выбранных позиций.\n"
                 f"   - КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО превышать этот лимит даже на 1 рубль, начинать пересчитывать сборку на ходу ('Стоп, пересчитываем...') или писать в примечании оправдания!\n"
                 f"   - Сразу выведи ОДИН идеальный вариант, который строго укладывается в {budget:,} руб, без ошибок в арифметике и без повторных пересчётов!\n\n"
-                f"5. СТРОГИЕ ИСТОЧНИКИ КОМПЛЕКТУЮЩИХ (согласно регламенту Skyrex):\n"
-                f"   - Видеокарты: Авито (Б/У) или Wildberries\n"
-                f"   - Оперативная память: Авито (Б/У) или Wildberries\n"
-                f"   - Процессоры: Wildberries или Авито (Б/У)\n"
-                f"   - SSD: Wildberries, Авито (Б/У) или ОнлайнТрейд\n"
-                f"   - Материнские платы: Wildberries, Авито (Б/У) или DNS\n"
-                f"   - Блоки питания: ОнлайнТрейд или Wildberries (только модели Powercase PW, GamerStorm PF600X+, 1stPlayer NGDP — обычные DeepCool не использовать)\n"
-                f"   - Кулеры для процессоров: ОнлайнТрейд или Wildberries\n"
-                f"   - Корпус: ОнлайнТрейд или Wildberries (только бренд XASTRA! Никаких других брендов корпусов не использовать). ОБЯЗАТЕЛЬНО оформляй пункт 8 активной кликабельной HTML-ссылкой из каталога: <a href='ССЫЛКА_ИЗ_КАТАЛОГА' target='_blank'>Корпус XASTRA Модель</a> с указанием магазина в скобках: (Wildberries) или (ОнлайнТрейд). Категорически запрещено оставлять корпус обычным текстом без ссылки!"
+                f"5. СТРОГИЕ ИСТОЧНИКИ КОМПЛЕКТУЮЩИХ И ПРИОРИТЕТЫ (согласно регламенту Skyrex):\n"
+                f"   - Видеокарты: ТОЛЬКО Авито (Б/У) и Wildberries (на остальных площадках цены преимущественно завышены)\n"
+                f"   - Оперативная память: Авито (Б/У — приоритет) и Wildberries (на WB цены ненамного выше)\n"
+                f"   - Процессоры: Wildberries (приоритет — особенно выгодные цены при заказе из-за рубежа, например Ryzen 5 5600) и Авито (Б/У)\n"
+                f"   - SSD: основные источники — Wildberries и Авито (Б/У); ОнлайнТрейд используется в редких случаях\n"
+                f"   - Материнские платы: основные источники — Wildberries и Авито (Б/У); DNS — дополнительный источник\n"
+                f"   - Блоки питания (PSU): ТОЛЬКО НОВЫЕ из ОнлайнТрейд или Wildberries (только модели Powercase PW, GamerStorm PF600X+, 1stPlayer NGDP; обычные DeepCool и Б/У БП с Авито КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНЫ!)\n"
+                f"   - Кулеры для процессоров: ТОЛЬКО НОВЫЕ из ОнлайнТрейд или Wildberries (обе площадки; Б/У с Авито запрещены)\n"
+                f"   - Корпус: ТОЛЬКО НОВЫЕ из ОнлайнТрейд или Wildberries (обе площадки; только бренд XASTRA!). ОБЯЗАТЕЛЬНО оформляй пункт 8 активной кликабельной HTML-ссылкой из каталога: <a href='ССЫЛКА_ИЗ_КАТАЛОГА' target='_blank'>Корпус XASTRA Модель</a> с указанием магазина в скобках: (Wildberries) или (ОнлайнТрейд). Категорически запрещено оставлять корпус обычным текстом без ссылки!"
             )
         if budget and budget < total_market_mins:
             context_parts.append(
@@ -1065,7 +1135,7 @@ def clean_single_final_build(raw: str) -> str:
 
     return f"{intro}\n\n<b>Вот оптимальная конфигурация ПК под ваш бюджет:</b>\n{final_build}"
 
-def auto_fit_build_to_budget(text: str, budget: int) -> str:
+def auto_fit_build_to_budget(text: str, budget: int, used_decision: Optional[str] = None) -> str:
     """Если сгенерированная моделью сборка превышает бюджет пользователя,
     детерминированно и динамически подбирает GPU/SSD из базы данных (catalog.db),
     гарантируя строгое соблюдение бюджета: Итого <= Бюджет.
@@ -1111,6 +1181,11 @@ def auto_fit_build_to_budget(text: str, budget: int) -> str:
     base_without_gpu = exact_sum - gpu_item["price"]
     available_for_gpu = budget - base_without_gpu
 
+    is_strictly_new = (used_decision == "new")
+    target_cond = "new" if is_strictly_new else "used"
+    target_shop = "Wildberries" if is_strictly_new else "Авито"
+    cond_suffix = "(новый)" if is_strictly_new else "(Б/У)"
+
     from db.database import get_connection
 
     with get_connection() as conn:
@@ -1124,13 +1199,13 @@ def auto_fit_build_to_budget(text: str, budget: int) -> str:
                 ram_nl = ram_item["name"].lower()
                 if "ddr5" in ram_nl:
                     cur.execute(
-                        "SELECT componentname, price FROM median_prices WHERE type = 'ram' AND COALESCE(condition, 'used') = 'used' AND componentname LIKE '%ddr5%' AND price < ? ORDER BY price ASC LIMIT 1",
-                        (ram_item["price"],)
+                        "SELECT componentname, price FROM median_prices WHERE type = 'ram' AND COALESCE(condition, 'used') = ? AND componentname LIKE '%ddr5%' AND price < ? ORDER BY price ASC LIMIT 1",
+                        (target_cond, ram_item["price"])
                     )
                 else:
                     cur.execute(
-                        "SELECT componentname, price FROM median_prices WHERE type = 'ram' AND COALESCE(condition, 'used') = 'used' AND componentname LIKE '%ddr4%' AND price < ? ORDER BY price ASC LIMIT 1",
-                        (ram_item["price"],)
+                        "SELECT componentname, price FROM median_prices WHERE type = 'ram' AND COALESCE(condition, 'used') = ? AND componentname LIKE '%ddr4%' AND price < ? ORDER BY price ASC LIMIT 1",
+                        (target_cond, ram_item["price"])
                     )
                 ram_row = cur.fetchone()
                 if ram_row:
@@ -1138,8 +1213,8 @@ def auto_fit_build_to_budget(text: str, budget: int) -> str:
                     base_without_gpu -= (ram_item["price"] - new_ram_price)
                     available_for_gpu = budget - base_without_gpu
                     old_ram_line = ram_item["raw_line"]
-                    new_ram_url = make_marketplace_search_url("Авито", new_ram_name)
-                    new_ram_line = f"4. Оперативная память (RAM): <a href='{new_ram_url}' target='_blank'>{new_ram_name} (Б/У)</a> — {new_ram_price:,} руб.".replace(',', ' ')
+                    new_ram_url = make_marketplace_search_url(target_shop, new_ram_name)
+                    new_ram_line = f"4. Оперативная память (RAM): <a href='{new_ram_url}' target='_blank'>{new_ram_name} {cond_suffix}</a> — {new_ram_price:,} руб.".replace(',', ' ')
                     ram_line_pattern = re.compile(
                         r'(\b4[\.\)]\s*)(?:<[^>]+>)*\s*Оперативная\s+память[^\n<]*(?:—|–|-)\s*[\d\s\xa0]{3,}\s*(?:руб|₽)[^\n<]*',
                         re.IGNORECASE
@@ -1154,8 +1229,8 @@ def auto_fit_build_to_budget(text: str, budget: int) -> str:
             ssd_item = items.get(6)
             if ssd_item:
                 cur.execute(
-                    "SELECT componentname, price FROM median_prices WHERE type = 'ssd' AND COALESCE(condition, 'used') = 'used' AND price < ? ORDER BY price ASC LIMIT 1",
-                    (ssd_item["price"],)
+                    "SELECT componentname, price FROM median_prices WHERE type = 'ssd' AND COALESCE(condition, 'used') = ? AND price < ? ORDER BY price ASC LIMIT 1",
+                    (target_cond, ssd_item["price"])
                 )
                 ssd_row = cur.fetchone()
                 if ssd_row:
@@ -1163,8 +1238,8 @@ def auto_fit_build_to_budget(text: str, budget: int) -> str:
                     base_without_gpu -= (ssd_item["price"] - new_ssd_price)
                     available_for_gpu = budget - base_without_gpu
                     old_ssd_line = ssd_item["raw_line"]
-                    new_ssd_url = make_marketplace_search_url("Авито", new_ssd_name)
-                    new_ssd_line = f"6. Накопитель: <a href='{new_ssd_url}' target='_blank'>{new_ssd_name} (Б/У)</a> — {new_ssd_price:,} руб.".replace(',', ' ')
+                    new_ssd_url = make_marketplace_search_url(target_shop, new_ssd_name)
+                    new_ssd_line = f"6. Накопитель: <a href='{new_ssd_url}' target='_blank'>{new_ssd_name} {cond_suffix}</a> — {new_ssd_price:,} руб.".replace(',', ' ')
                     ssd_line_pattern = re.compile(
                         r'(\b6[\.\)]\s*)(?:<[^>]+>)*\s*Накопитель[^\n<]*(?:—|–|-)\s*[\d\s\xa0]{3,}\s*(?:руб|₽)[^\n<]*',
                         re.IGNORECASE
@@ -1178,17 +1253,17 @@ def auto_fit_build_to_budget(text: str, budget: int) -> str:
         cur.execute("""
             SELECT componentname, price 
             FROM median_prices 
-            WHERE type = 'gpu' AND COALESCE(condition, 'used') = 'used' AND price <= ? 
+            WHERE type = 'gpu' AND COALESCE(condition, 'used') = ? AND price <= ? 
             ORDER BY price DESC 
             LIMIT 1
-        """, (available_for_gpu,))
+        """, (target_cond, available_for_gpu))
         best_gpu = cur.fetchone()
 
     if best_gpu:
         new_gpu_name, new_gpu_price = best_gpu
         old_gpu_line = gpu_item["raw_line"]
-        new_gpu_url = make_marketplace_search_url("Авито", new_gpu_name)
-        new_gpu_line = f"5. Видеокарта (GPU): <a href='{new_gpu_url}' target='_blank'>{new_gpu_name} (Б/У)</a> — {new_gpu_price:,} руб.".replace(',', ' ')
+        new_gpu_url = make_marketplace_search_url(target_shop, new_gpu_name)
+        new_gpu_line = f"5. Видеокарта (GPU): <a href='{new_gpu_url}' target='_blank'>{new_gpu_name} {cond_suffix}</a> — {new_gpu_price:,} руб.".replace(',', ' ')
         
         gpu_line_pattern = re.compile(
             r'(\b5[\.\)]\s*)(?:<[^>]+>)*\s*Видеокарта[^\n<]*(?:—|–|-)\s*[\d\s\xa0]{3,}\s*(?:руб|₽)[^\n<]*',
@@ -1296,7 +1371,7 @@ def extract_build_sum(text: str) -> tuple:
                     unique_pos[num] = p_val
     return len(unique_pos), sum(unique_pos.values())
 
-def sync_exact_total_sum(text: str, budget: Optional[int] = None) -> str:
+def sync_exact_total_sum(text: str, budget: Optional[int] = None, used_decision: Optional[str] = None) -> str:
     """Парсит цены из всех позиций сборки (Процессор, Плата, Кулер, Память, Видеокарта, SSD, БП, Корпус)
     и заменяет строку 'Точная суммарная стоимость:' на математически точную сумму без галлюцинаций.
     Если передан budget и сумма сборки превышает бюджет, автоматически и детерминированно подбирает
@@ -1306,7 +1381,7 @@ def sync_exact_total_sum(text: str, budget: Optional[int] = None) -> str:
         return text
 
     if budget and budget > 0:
-        text = auto_fit_build_to_budget(text, budget)
+        text = auto_fit_build_to_budget(text, budget, used_decision=used_decision)
 
     expert_gpu_medians = []
     try:
@@ -1555,10 +1630,126 @@ def ensure_case_link_and_shop(text: str) -> str:
 
     return case_regex.sub(repl, text)
 
+def get_approved_catalog_psus():
+    """Возвращает список новых одобренных блоков питания из ОнлайнТрейд и Wildberries."""
+    try:
+        from db.database import get_connection
+        with get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT name, price, shop, url FROM products WHERE category = 'psu' AND shop IN ('ОнлайнТрейд', 'Wildberries') ORDER BY price ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+    except Exception as e:
+        logger.error(f"Error fetching approved PSUs: {e}")
+        return []
+
+
+def find_matching_approved_psu(line_text: str, psus: list) -> Optional[dict]:
+    """Подбирает подходящий новый блок питания из каталога ОнлайнТрейд / Wildberries."""
+    if not psus:
+        return None
+    line_upper = line_text.upper()
+    prefers_wb = 'WILDBERRIES' in line_upper or 'ВАЙЛД' in line_upper or 'WB' in line_upper
+    prefers_ot = 'ОНЛАЙН' in line_upper or 'ONLINE' in line_upper
+
+    def shop_rank(p):
+        s = p.get('shop', '')
+        if prefers_wb and 'Wildberries' in s:
+            return 0
+        if prefers_ot and 'Онлайн' in s:
+            return 0
+        return 1
+
+    # 1. Exact series/wattage tokens (e.g. NGDP 850, PF650X, PW600)
+    m_model = re.search(r'\b(PW[- ]?\d{3}|PF[- ]?\d{3}[XD]?|NGDP)\b', line_upper)
+    m_watts = re.search(r'\b(500|550|600|650|700|750|800|850|1000)\s*(?:W|ВТ)\b', line_upper) or re.search(r'\b(500|550|600|650|700|750|800|850|1000)\b', line_upper)
+    target_watts = m_watts.group(1) if m_watts else None
+
+    candidates = []
+    if m_model:
+        token = re.sub(r'[\s\-]+', '', m_model.group(1))
+        for p in psus:
+            p_clean = re.sub(r'[\s\-]+', '', p['name'].upper())
+            if token in p_clean and (not target_watts or target_watts in p_clean):
+                candidates.append(p)
+    if not candidates and target_watts:
+        for p in psus:
+            if target_watts in p['name']:
+                candidates.append(p)
+    if not candidates:
+        candidates = list(psus)
+
+    candidates.sort(key=lambda p: (shop_rank(p), p.get('price', 999999)))
+    return candidates[0] if candidates else None
+
+
+def ensure_psu_link_and_shop(text: str) -> str:
+    """Гарантирует, что пункт 7 (Блок питания) ВСЕГДА новый из ОнлайнТрейд или Wildberries
+    (НИКОГДА не Авито / Б/У) и имеет активную ссылку и подпись магазина.
+    """
+    if not text:
+        return text
+
+    psus = get_approved_catalog_psus()
+
+    psu_regex = re.compile(
+        r'((?:^|<br\s*/?>|\n)\s*(?:<li>)?\s*(?:<b>)?\s*(?:7[\.\)]\s*(?:<b>)?\s*(?:Блок\s+питания(?:\s*\(PSU\))?)?|(?:Блок\s+питания(?:\s*\(PSU\))?))\s*:?(?:</b>)?\s*)(.*?)(?=(?:<br|\n|</li>|$))',
+        re.I
+    )
+
+    def repl(m):
+        prefix = m.group(1)
+        body = m.group(2)
+        visible_text = re.sub(r'<[^>]+>', '', body)
+
+        has_avito_or_used = bool(re.search(r'avito\.ru|авито|\(б\/у\)|\bб\/у\b', body, re.I))
+        has_link = '<a ' in body
+        has_new_shop = bool(re.search(r'\b(онлайнтрейд|онлайн-трейд|onlinetrade|wildberries|вайлдберриз|\bwb\b)\b', visible_text, re.I))
+
+        m_price = re.search(r'(\s*(?:—|–|-)\s*([\d\s\xa0]+)\s*(?:руб|₽).*)', body, re.I)
+        price_part = m_price.group(1) if m_price else ""
+        raw_name = body[:m_price.start()].strip() if m_price else body.strip()
+
+        clean_name = re.sub(r'<[^>]+>', '', raw_name)
+        clean_name = re.sub(r'\((?:новый|новое|б\/у|бу|авито|онлайнтрейд|wildberries)\)', '', clean_name, flags=re.I)
+        clean_name = re.sub(r'(?i)\b(?:на\s+)?авито\b', '', clean_name)
+        clean_name = re.sub(r'\s+', ' ', clean_name).strip()
+
+        if has_link and not has_avito_or_used:
+            if not has_new_shop:
+                m_href = re.search(r'href=[\'"]([^\'"]+)[\'"]', body)
+                if m_href:
+                    href = m_href.group(1)
+                    if 'wildberries.ru' in href:
+                        body = re.sub(r'(</a>)', r'\1 (Wildberries)', body)
+                    else:
+                        body = re.sub(r'(</a>)', r'\1 (ОнлайнТрейд)', body)
+            return prefix + body
+
+        matched_psu = find_matching_approved_psu(clean_name, psus)
+        if matched_psu:
+            final_name = clean_name if (clean_name and len(clean_name) >= 5 and not has_avito_or_used) else matched_psu["name"]
+            url = matched_psu["url"]
+            shop = matched_psu["shop"]
+            if has_avito_or_used or not m_price:
+                price_part = f' — {matched_psu["price"]:,} руб.'.replace(',', ' ')
+            else:
+                price_part = re.sub(r'(?i)\s*\((?:б\/у|авито)\)', '', price_part).rstrip()
+            return f'{prefix}<a href="{url}" target="_blank">{final_name}</a> ({shop}){price_part}'
+
+        shop = "Wildberries" if re.search(r'wildberries|вайлдберриз|\bwb\b', visible_text, re.I) else "ОнлайнТрейд"
+        url = make_marketplace_search_url(shop, clean_name or "GamerStorm PF650X")
+        price_part = re.sub(r'(?i)\s*\((?:б\/у|авито)\)', '', price_part).rstrip()
+        return f'{prefix}<a href="{url}" target="_blank">{clean_name or "Блок питания"}</a> ({shop}){price_part}'
+
+    return psu_regex.sub(repl, text)
+
+
 def ensure_cooler_link_and_shop(text: str) -> str:
     """Гарантирует, что пункт 3 (Кулер для процессора) всегда имеет активную кликабельную ссылку
-    на ОнлайнТрейд или Wildberries с явной подписью магазина в скобках (ОнлайнТрейд)/(Wildberries),
-    если он не со вторички (Авито).
+    на ОнлайнТрейд или Wildberries с явной подписью магазина в скобках (ОнлайнТрейд)/(Wildberries).
+    Кулеры всегда новые — Авито/Б/У не допускается.
     """
     if not text:
         return text
@@ -1572,38 +1763,37 @@ def ensure_cooler_link_and_shop(text: str) -> str:
         prefix = m.group(1)
         body = m.group(2)
         visible_text = re.sub(r'<[^>]+>', '', body)
-        
+
+        has_avito_or_used = bool(re.search(r'avito\.ru|авито|\(б\/у\)|\bб\/у\b', body, re.I))
         has_link = '<a ' in body
-        has_shop = bool(re.search(r'\b(онлайнтрейд|онлайн-трейд|onlinetrade|wildberries|вайлдберриз|\bwb\b|авито|avito)\b', visible_text, re.I))
+        has_new_shop = bool(re.search(r'\b(онлайнтрейд|онлайн-трейд|onlinetrade|wildberries|вайлдберриз|\bwb\b)\b', visible_text, re.I))
 
         # Extract price part
         m_price = re.search(r'(\s*(?:—|–|-)\s*[\d\s\xa0]+\s*(?:руб|₽).*)', body, re.I)
         price_part = m_price.group(1) if m_price else ""
         raw_name = body[:m_price.start()].strip() if m_price else body.strip()
 
-        if has_link:
-            if not has_shop:
+        if has_link and not has_avito_or_used:
+            if not has_new_shop:
                 m_href = re.search(r'href=[\'"]([^\'"]+)[\'"]', body)
                 if m_href:
                     href = m_href.group(1)
-                    if 'onlinetrade.ru' in href:
-                        body = re.sub(r'(</a>)', r'\1 (ОнлайнТрейд)', body)
-                    elif 'wildberries.ru' in href:
+                    if 'wildberries.ru' in href:
                         body = re.sub(r'(</a>)', r'\1 (Wildberries)', body)
-                    elif 'avito.ru' in href:
-                        body = re.sub(r'(</a>)', r'\1 (Авито)', body)
+                    else:
+                        body = re.sub(r'(</a>)', r'\1 (ОнлайнТрейд)', body)
             return prefix + body
 
-        clean_name = re.sub(r'<\/?b>', '', raw_name)
-        clean_name = re.sub(r'\((?:новый|новое|б\/у|бу)\)', '', clean_name, flags=re.I).strip()
+        clean_name = re.sub(r'<[^>]+>', '', raw_name)
+        clean_name = re.sub(r'\((?:новый|новое|б\/у|бу|авито)\)', '', clean_name, flags=re.I)
+        clean_name = re.sub(r'(?i)\b(?:на\s+)?авито\b', '', clean_name)
         clean_name = re.sub(r'\s+', ' ', clean_name).strip()
 
-        is_used = bool(re.search(r'\(б\/у\)|авито', visible_text, re.I))
-        shop = "Авито" if is_used else "ОнлайнТрейд"
-        shop_tag = "(Авито (Б/У))" if is_used else "(ОнлайнТрейд)"
+        shop = "Wildberries" if re.search(r'wildberries|вайлдберриз|\bwb\b', visible_text, re.I) else "ОнлайнТрейд"
         url = make_marketplace_search_url(shop, clean_name)
+        price_part = re.sub(r'(?i)\s*\((?:б\/у|авито)\)', '', price_part).rstrip()
 
-        return f'{prefix}<a href="{url}" target="_blank">{clean_name}</a> {shop_tag}{price_part}'
+        return f'{prefix}<a href="{url}" target="_blank">{clean_name}</a> ({shop}){price_part}'
 
     return cooler_regex.sub(repl, text)
 
@@ -1631,7 +1821,7 @@ def sanitize_ai_html(text: str) -> str:
     text = re.sub(r'(href\s*=\s*[\'"])(?:javascript|data|vbscript):[^\'"]*([\'"])', r'\1#\2', text, flags=re.IGNORECASE)
     return text
 
-def clean_marketplace_links(text: str, budget: Optional[int] = None) -> str:
+def clean_marketplace_links(text: str, budget: Optional[int] = None, used_decision: Optional[str] = None) -> str:
     """Гарантирует, что ВСЕ ссылки (Авито, Wildberries, ОнлайнТрейд, DNS) ведут на страницу поиска
     по названию компонента в поисковой строке, либо на прямые карточки каталога (XASTRA).
     Также синхронизирует итоговую сумму с математически точным расчетом позиций и контролирует бюджет.
@@ -1714,8 +1904,10 @@ def clean_marketplace_links(text: str, budget: Optional[int] = None) -> str:
 
     # 3b. Обязательное форматирование корпуса (строго XASTRA с активной ссылкой и магазином)
     text = ensure_case_link_and_shop(text)
-    # 3c. Обязательное форматирование кулера (ссылка на магазин и подпись ОнлайнТрейд/WB/Авито)
+    # 3c. Обязательное форматирование кулера (строго новый: ссылка и подпись ОнлайнТрейд/Wildberries)
     text = ensure_cooler_link_and_shop(text)
+    # 3d. Обязательное форматирование блока питания (строго новый: ссылка и подпись ОнлайнТрейд/Wildberries, никогда Б/У)
+    text = ensure_psu_link_and_shop(text)
 
     # 4. Предотвращение слипания ключевых блоков текста (Точная сумма, Примечание, Советы по проверке)
     text = re.sub(
@@ -1730,7 +1922,7 @@ def clean_marketplace_links(text: str, budget: Optional[int] = None) -> str:
     text = re.sub(r'([^\n>])\s*(Конфигурация ПК под ваш бюджет|Вот сбалансированная|Вот оптимальная)', r'\1<br><br>\2', text, flags=re.IGNORECASE)
 
     # 5. Математически точная синхронизация итоговой суммы и жесткий контроль бюджета
-    text = sync_exact_total_sum(text, budget=budget)
+    text = sync_exact_total_sum(text, budget=budget, used_decision=used_decision)
 
     # 5.1. Синхронизация упоминаний видеокарты во всем тексте с реальным пунктом 5
     text = sync_gpu_mentions_in_narrative(text)
@@ -1890,9 +2082,13 @@ def build_system_instruction(dynamic_context="", user_message="", history=None, 
             rules_text += f"• [Правило #{rule_id} — {title}]: {rule_text}\n\n"
 
     catalog_text = ""
-    if used_medians:
+    filtered_used_medians = [
+        c for c in (used_medians or [])
+        if (c.get('type') or '').strip().lower() not in NEW_ONLY_CATEGORIES
+    ]
+    if filtered_used_medians:
         catalog_text += "=== МЕДИАННЫЕ РЫНОЧНЫЕ ЦЕНЫ КОМПЛЕКТУЮЩИХ (АВИТО Б/У) ===\n\n"
-        for component in used_medians:
+        for component in filtered_used_medians:
             comp_name = component.get('componentname', 'Без названия')
             avito_query = urllib.parse.quote_plus(comp_name)
             avito_url = f"https://www.avito.ru/all?q={avito_query}"
@@ -1957,8 +2153,9 @@ def build_system_instruction(dynamic_context="", user_message="", history=None, 
                 )
             prompt_sections.append(
                 f"✅ КЛИЕНТ СОГЛАСЕН НА ИСПОЛЬЗОВАНИЕ Б/У КОМПЛЕКТУЮЩИХ:\n"
-                f"Сформируй лучшую сборку под бюджет{budget_clause}, используя мощные проверенные Б/У комплектующие (особенно видеокарту и процессор с Авито) для максимума FPS!\n"
-                f"Строго соблюдай все 8 нумерованных позиций, точный бюджет и корпус ТОЛЬКО бренда XASTRA!"
+                f"Сформируй лучшую сборку под бюджет{budget_clause}, используя мощные проверенные Б/У комплектующие (особенно видеокарту и ОЗУ с Авито, процессор с Wildberries или Авито) для максимума FPS!\n"
+                f"ВАЖНО: Блок питания (PSU), кулер и корпус (ТОЛЬКО XASTRA) ВСЕГДА подбираются СТРОГО НОВЫМИ из ОнлайнТрейд или Wildberries — Б/У БП с Авито КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНЫ!\n"
+                f"Строго соблюдай все 8 нумерованных позиций, матрицу источников и точный бюджет!"
                 f"{budget_guidance}"
             )
         elif used_decision == 'new':
@@ -2058,7 +2255,7 @@ def get_fallback_config():
     }
 
 
-async def _execute_openai_chat(session, config: dict, messages: list, proxy: str | None, user_budget: int | None = None) -> str | None:
+async def _execute_openai_chat(session, config: dict, messages: list, proxy: str | None, user_budget: int | None = None, used_decision: str | None = None) -> str | None:
     """Executes a non-streaming chat completion with an OpenAI-compatible provider (e.g. OpenRouter)."""
     headers = {
         "Authorization": f"Bearer {config['api_key']}",
@@ -2078,7 +2275,7 @@ async def _execute_openai_chat(session, config: dict, messages: list, proxy: str
             if resp.status == 200:
                 result = await resp.json()
                 raw_text = result["choices"][0]["message"]["content"]
-                return clean_marketplace_links(raw_text, budget=user_budget)
+                return clean_marketplace_links(raw_text, budget=user_budget, used_decision=used_decision)
             else:
                 err_text = await resp.text()
                 logger.error(f"Fallback {config['provider']} API returned status {resp.status}: {err_text}")
@@ -2249,7 +2446,7 @@ async def call_llm(message: str, history: list) -> str:
                                         ]
                                         joined_text = "".join(non_thought_texts).strip()
                                         if joined_text:
-                                            return clean_marketplace_links(joined_text, budget=user_budget)
+                                            return clean_marketplace_links(joined_text, budget=user_budget, used_decision=used_decision)
                                 last_error = f"Status {resp.status}"
                                 if resp.status in (429, 503, 500):
                                     await asyncio.sleep(1.5)
@@ -2268,7 +2465,7 @@ async def call_llm(message: str, history: list) -> str:
                         messages.append({"role": role, "content": strip_html_for_history(msg.get("text", ""))})
                     messages.append({"role": "user", "content": message})
                     fb_proxy = get_active_proxy(fb_config["provider"])
-                    fb_res = await _execute_openai_chat(session, fb_config, messages, fb_proxy, user_budget)
+                    fb_res = await _execute_openai_chat(session, fb_config, messages, fb_proxy, user_budget, used_decision)
                     if fb_res:
                         return fb_res
 
@@ -2304,7 +2501,7 @@ async def call_llm(message: str, history: list) -> str:
                         if fb_config and fb_config["provider"] != provider:
                             logger.warning(f"Primary {provider} returned status {resp.status}. Triggering fallback...")
                             fb_proxy = get_active_proxy(fb_config["provider"])
-                            fb_res = await _execute_openai_chat(session, fb_config, messages, fb_proxy, user_budget)
+                            fb_res = await _execute_openai_chat(session, fb_config, messages, fb_proxy, user_budget, used_decision)
                             if fb_res:
                                 return fb_res
                         return f"⚠️ Ошибка {provider.upper()} API ({resp.status}). Убедитесь, что лимиты и ключ в порядке."
@@ -2312,7 +2509,7 @@ async def call_llm(message: str, history: list) -> str:
                     result = await resp.json()
                     try:
                         raw_text = result["choices"][0]["message"]["content"]
-                        return clean_marketplace_links(raw_text, budget=user_budget)
+                        return clean_marketplace_links(raw_text, budget=user_budget, used_decision=used_decision)
                     except (KeyError, IndexError) as e:
                         logger.error(f"Failed to parse OpenAI response: {e}, structure: {result}")
                         return "⚠️ Не удалось извлечь ответ из нейросети."
@@ -2329,7 +2526,7 @@ async def call_llm(message: str, history: list) -> str:
                         messages.append({"role": role, "content": strip_html_for_history(msg.get("text", ""))})
                     messages.append({"role": "user", "content": message})
                     fb_proxy = get_active_proxy(fb_config["provider"])
-                    fb_res = await _execute_openai_chat(session, fb_config, messages, fb_proxy, user_budget)
+                    fb_res = await _execute_openai_chat(session, fb_config, messages, fb_proxy, user_budget, used_decision)
                     if fb_res:
                         return fb_res
                 except Exception as fb_err:
@@ -3533,7 +3730,8 @@ async def handle_chat(request):
                                 if raw_stage2 and not raw_stage2.startswith("⚠️"):
                                     final_raw = raw_stage2
 
-                    final_text = clean_marketplace_links(final_raw, budget=user_budget)
+                    used_dec_for_links = check_used_decision(message, history)
+                    final_text = clean_marketplace_links(final_raw, budget=user_budget, used_decision=used_dec_for_links)
                     payload = json.dumps({"final": final_text}, ensure_ascii=False)
                     await response.write(f"data: {payload}\n\n".encode('utf-8'))
                 else:
@@ -3545,7 +3743,8 @@ async def handle_chat(request):
 
                     accumulated = "".join(full_stream_chunks)
                     if accumulated and not accumulated.startswith("⚠️"):
-                        final_text = clean_marketplace_links(accumulated, budget=user_budget)
+                        used_dec_for_links = check_used_decision(message, history)
+                        final_text = clean_marketplace_links(accumulated, budget=user_budget, used_decision=used_dec_for_links)
                         if final_text and final_text != accumulated:
                             payload = json.dumps({"final": final_text}, ensure_ascii=False)
                             await response.write(f"data: {payload}\n\n".encode('utf-8'))

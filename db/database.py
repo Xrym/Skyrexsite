@@ -111,6 +111,7 @@ def init_db(force: bool = False):
         cursor.execute(f"DELETE FROM products WHERE {cpu_bundle_filter};")
 
         # 6. Automatic purge of unapproved PSUs (keep only Powercase PW, GamerStorm PF >=600W, 1STPLAYER NGDP <=1000W)
+        #    and strictly disallow used/Avito items for new-only categories (psu, cooler, case)
         psu_junk_filter = """
             category = 'psu' AND NOT (
                 (name LIKE '%Powercase%' AND (name LIKE '%PW500%' OR name LIKE '%PW600%' OR name LIKE '%PW700%' OR name LIKE '%PW 500%' OR name LIKE '%PW 600%' OR name LIKE '%PW 700%' OR name LIKE '%PW-500%' OR name LIKE '%PW-600%' OR name LIKE '%PW-700%'))
@@ -120,6 +121,12 @@ def init_db(force: bool = False):
         """
         cursor.execute(f"DELETE FROM products_fts WHERE id IN (SELECT id FROM products WHERE {psu_junk_filter});")
         cursor.execute(f"DELETE FROM products WHERE {psu_junk_filter};")
+
+        new_only_avito_filter = """
+            category IN ('psu', 'cooler', 'case') AND (shop LIKE '%Авито%' OR url LIKE '%avito%')
+        """
+        cursor.execute(f"DELETE FROM products_fts WHERE id IN (SELECT id FROM products WHERE {new_only_avito_filter});")
+        cursor.execute(f"DELETE FROM products WHERE {new_only_avito_filter};")
 
         # 7. Automatic purge of stale products not updated for > 15 days
         cursor.execute("""
@@ -189,6 +196,10 @@ def upsert_products(products: List[Dict[str, Any]]):
                 ]
                 if any(bad in name_l for bad in cpu_bad):
                     continue
+
+            # Strict guard against used/Avito items for new-only categories (psu, cooler, case)
+            if cat in ("psu", "cooler", "case") and ("авито" in p.get("shop", "").lower() or "avito" in url_l):
+                continue
 
             # Strict guard for PSUs: only Powercase PW, GamerStorm PF (>=600W), 1STPLAYER NGDP (<=1000W)
             if cat == "psu":
@@ -674,6 +685,30 @@ def init_expert_tables(force: bool = False):
                 (master_prompt_migration,),
             )
             logger.info("Applied migration: migrate_system_rules_to_core_master_prompt_v1")
+
+        source_matrix_migration = "enforce_source_matrix_and_new_only_psu_v1"
+        if not cursor.execute(
+            "SELECT 1 FROM app_migrations WHERE name = ?",
+            (source_matrix_migration,),
+        ).fetchone():
+            cursor.execute("""
+                DELETE FROM median_prices
+                WHERE lower(trim(type)) IN ('psu', 'cooler', 'case')
+                  AND COALESCE(condition, 'used') = 'used'
+            """)
+            cursor.execute(
+                """
+                UPDATE prompt_templates
+                SET prompt_text = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE name = 'assistant_system'
+                """,
+                (DEFAULT_PROMPTS["assistant_system"],),
+            )
+            cursor.execute(
+                "INSERT INTO app_migrations (name) VALUES (?)",
+                (source_matrix_migration,),
+            )
+            logger.info("Applied migration: enforce_source_matrix_and_new_only_psu_v1")
 
         conn.commit()
     _EXPERT_TABLES_INITIALIZED = True

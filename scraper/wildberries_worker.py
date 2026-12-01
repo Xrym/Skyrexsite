@@ -52,7 +52,16 @@ WILDBERRIES_CATEGORIES = {
     "cpu": {
         "title": "Процессоры",
         "query": "процессор для пк ryzen intel",
-        "keywords": ["процессор", "ryzen", "core i3", "core i5", "core i7", "12400f", "13400f", "14600kf", "7500f", "5600", "7800x3d"],
+        "queries": [
+            "процессор ryzen 5 5600",
+            "процессор ryzen 5 7500f",
+            "процессор core i5 12400f",
+            "процессор core i3 12100f",
+            "процессор ryzen 5 3600",
+            "процессор ryzen 7 7800x3d",
+            "процессор для пк ryzen intel"
+        ],
+        "keywords": ["процессор", "ryzen", "core i3", "core i5", "core i7", "12100f", "12400f", "13400f", "14600kf", "7500f", "5500", "5600", "3600", "7700", "7800x3d", "9800x3d"],
         "exclude": [
             "кулер", "термопаста", "ноутбук", "материнская", "плата", "комплект", "пк в сборе",
             "сборка", "чехол", "рамка", "скальпатор", "брелок"
@@ -61,13 +70,22 @@ WILDBERRIES_CATEGORIES = {
     "psu": {
         "title": "Блоки питания",
         "query": "блок питания Powercase Gamerstorm 1stPlayer NGDP",
+        "queries": [
+            "блок питания powercase pw",
+            "блок питания gamerstorm pf",
+            "блок питания 1stplayer ngdp"
+        ],
         "keywords": ["powercase", "gamerstorm", "pf600", "pf650", "pf700", "pf750", "pf800", "pf850", "1stplayer", "ngdp"],
         "exclude": ["ноутбук", "роутер", "светодиодн", "лент", "тестер", "кабель", "переходник", "шнур", "корпус", "разветвитель"]
     },
     "case": {
         "title": "Корпуса",
         "query": "корпус для пк с кулерами",
-        "keywords": ["корпус", "case", "mid-tower", "matx", "atx", "корпус для пк"],
+        "queries": [
+            "корпус xastra",
+            "корпус для пк с кулерами"
+        ],
+        "keywords": ["корпус", "case", "mid-tower", "matx", "atx", "корпус для пк", "xastra"],
         "exclude": ["чехол", "ssd", "накопител", "жестк", "подставка", "держатель", "ножки", "пылевой", "фильтр", "вентилятор"]
     },
     "cooler": {
@@ -217,96 +235,97 @@ class WildberriesScraper:
         category_key: str,
         max_pages: int = 1
     ) -> List[Dict[str, Any]]:
-        """Парсит указанное количество страниц для выбранной категории."""
+        """Парсит указанное количество страниц для выбранной категории (поддерживает список запросов)."""
         cat_info = WILDBERRIES_CATEGORIES[category_key]
-        query = cat_info["query"]
+        queries = cat_info.get("queries") or [cat_info["query"]]
         extracted_products: List[Dict[str, Any]] = []
         seen_ids = set()
 
-        for page_num in range(1, max_pages + 1):
-            page_param = f"page={page_num}&" if page_num > 1 else ""
-            url = f"https://www.wildberries.ru/catalog/0/search.aspx?{page_param}search={query}"
-            logger.info(f"[{cat_info['title']}] Страница {page_num}/{max_pages}: {url}")
+        for query in queries:
+            for page_num in range(1, max_pages + 1):
+                page_param = f"page={page_num}&" if page_num > 1 else ""
+                url = f"https://www.wildberries.ru/catalog/0/search.aspx?{page_param}search={query}"
+                logger.info(f"[{cat_info['title']}] ({query}) Страница {page_num}/{max_pages}: {url}")
 
-            try:
-                await page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            except Exception as e:
-                logger.warning(f"Ошибка загрузки страницы {page_num}: {e}")
-                break
+                try:
+                    await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                except Exception as e:
+                    logger.warning(f"Ошибка загрузки страницы {page_num}: {e}")
+                    break
 
-            # Небольшая пауза для инициализации и отрисовки страницы
-            await page.wait_for_timeout(3500)
+                # Небольшая пауза для инициализации и отрисовки страницы
+                await page.wait_for_timeout(3500)
 
-            # Проверка на появление экрана подозрительной активности / WBAAS
-            body_text = await page.inner_text("body")
-            if "Подозрительная активность" in body_text or "Что-то не так..." in body_text:
-                logger.warning("=" * 65)
-                logger.warning("[!] ОБНАРУЖЕНА ЗАЩИТА WILDBERRIES (WBAAS)")
-                logger.warning("[!] Ожидание обновления страницы / прохождения проверки...")
-                logger.warning("=" * 65)
-                await page.wait_for_timeout(10000)
+                # Проверка на появление экрана подозрительной активности / WBAAS
+                body_text = await page.inner_text("body")
+                if "Подозрительная активность" in body_text or "Что-то не так..." in body_text:
+                    logger.warning("=" * 65)
+                    logger.warning("[!] ОБНАРУЖЕНА ЗАЩИТА WILDBERRIES (WBAAS)")
+                    logger.warning("[!] Ожидание обновления страницы / прохождения проверки...")
+                    logger.warning("=" * 65)
+                    await page.wait_for_timeout(10000)
 
-            # Плавная прокрутка страницы вниз для подгрузки всех 100 товаров (lazy-load)
-            await page.evaluate("""async () => {
-                const totalHeight = document.body.scrollHeight;
-                const distance = 1500;
-                for (let scrolled = 0; scrolled < totalHeight; scrolled += distance) {
-                    window.scrollBy(0, distance);
-                    await new Promise(r => setTimeout(r, 450));
-                }
-            }""")
-            await page.wait_for_timeout(2000)
+                # Плавная прокрутка страницы вниз для подгрузки всех 100 товаров (lazy-load)
+                await page.evaluate("""async () => {
+                    const totalHeight = document.body.scrollHeight;
+                    const distance = 1500;
+                    for (let scrolled = 0; scrolled < totalHeight; scrolled += distance) {
+                        window.scrollBy(0, distance);
+                        await new Promise(r => setTimeout(r, 450));
+                    }
+                }""")
+                await page.wait_for_timeout(2000)
 
-            # Извлечение товаров через DOM-скрипт
-            try:
-                raw_items = await page.evaluate(DOM_EXTRACT_WB_JS)
-            except Exception as e:
-                logger.error(f"Ошибка извлечения товаров из DOM: {e}")
-                raw_items = []
+                # Извлечение товаров через DOM-скрипт
+                try:
+                    raw_items = await page.evaluate(DOM_EXTRACT_WB_JS)
+                except Exception as e:
+                    logger.error(f"Ошибка извлечения товаров из DOM: {e}")
+                    raw_items = []
 
-            page_added = 0
-            for item in raw_items:
-                pid = item["wb_id"]
-                if pid in seen_ids:
-                    continue
+                page_added = 0
+                for item in raw_items:
+                    pid = item["wb_id"]
+                    if pid in seen_ids:
+                        continue
 
-                title = item["name"]
-                rating = float(item.get("rating") or 0.0)
-                feedbacks = int(item.get("feedbacks") or 0)
+                    title = item["name"]
+                    rating = float(item.get("rating") or 0.0)
+                    feedbacks = int(item.get("feedbacks") or 0)
 
-                if not self.is_valid_component(title, category_key, rating=rating, feedbacks=feedbacks):
-                    continue
+                    if not self.is_valid_component(title, category_key, rating=rating, feedbacks=feedbacks):
+                        continue
 
-                seen_ids.add(pid)
-                mark_score = min(10, max(1, int(round(rating * 2)))) if rating > 0 else 8
+                    seen_ids.add(pid)
+                    mark_score = min(10, max(1, int(round(rating * 2)))) if rating > 0 else 8
 
-                product_record = {
-                    "id": item["id"],
-                    "shop": "Wildberries",
-                    "name": title,
-                    "category": category_key,
-                    "price": int(item["price"]),
-                    "old_price": int(item["old_price"]) if item.get("old_price") else None,
-                    "available": True,
-                    "url": item["url"],
-                    "city_id": "moscow",
-                    "warranty": "12–24 мес.",
-                    "mark": mark_score,
-                    "rating": rating,
-                    "feedback_count": feedbacks,
-                    "comment": f"Wildberries | Рейтинг: {rating} ★ | Отзывов: {feedbacks}"
-                }
-                extracted_products.append(product_record)
-                page_added += 1
+                    product_record = {
+                        "id": item["id"],
+                        "shop": "Wildberries",
+                        "name": title,
+                        "category": category_key,
+                        "price": int(item["price"]),
+                        "old_price": int(item["old_price"]) if item.get("old_price") else None,
+                        "available": True,
+                        "url": item["url"],
+                        "city_id": "moscow",
+                        "warranty": "12–24 мес.",
+                        "mark": mark_score,
+                        "rating": rating,
+                        "feedback_count": feedbacks,
+                        "comment": f"Wildberries | Рейтинг: {rating} ★ | Отзывов: {feedbacks}"
+                    }
+                    extracted_products.append(product_record)
+                    page_added += 1
 
-            logger.info(f"[{cat_info['title']}] Страница {page_num}: найдено {len(raw_items)} карточек, прошло фильтрацию {page_added} комплектующих.")
+                logger.info(f"[{cat_info['title']}] ({query}) Страница {page_num}: найдено {len(raw_items)} карточек, прошло фильтрацию {page_added} комплектующих.")
 
-            if page_added == 0 and page_num > 1:
-                logger.info(f"На странице {page_num} нет новых товаров, завершение обхода категории.")
-                break
+                if page_added == 0 and page_num > 1:
+                    logger.info(f"На странице {page_num} нет новых товаров, завершение обхода запроса.")
+                    break
 
-            # Задержка между страницами
-            await page.wait_for_timeout(random.uniform(1500, 3000))
+                # Задержка между страницами
+                await page.wait_for_timeout(random.uniform(1500, 3000))
 
         return extracted_products
 
@@ -509,6 +528,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Wildberries PC Components Parser")
     parser.add_argument("--cat", nargs="+", help="Список категорий: gpu cpu motherboard ram ssd psu cooler case")
     parser.add_argument("--pages", type=int, default=1, help="Количество страниц (по 100 товаров)")
+    parser.add_argument("--proxy", type=str, default=None, help="HTTP/SOCKS5 прокси")
     parser.add_argument("--headless", action="store_true", help="Запуск в фоновом режиме без окна браузера")
     parser.add_argument("--min-rating", type=float, default=4.0, help="Минимальный рейтинг товара (по умолчанию: 4.0)")
     parser.add_argument("--min-feedbacks", type=int, default=3, help="Минимальное количество отзывов (по умолчанию: 3)")
