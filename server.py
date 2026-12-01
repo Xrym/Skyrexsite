@@ -2243,8 +2243,13 @@ async def call_llm(message: str, history: list) -> str:
                                     candidates = result.get("candidates", [])
                                     if candidates:
                                         parts = candidates[0].get("content", {}).get("parts", [])
-                                        if parts and "text" in parts[0]:
-                                            return clean_marketplace_links(parts[0]["text"], budget=user_budget)
+                                        non_thought_texts = [
+                                            p["text"] for p in parts
+                                            if isinstance(p, dict) and p.get("text") and not p.get("thought")
+                                        ]
+                                        joined_text = "".join(non_thought_texts).strip()
+                                        if joined_text:
+                                            return clean_marketplace_links(joined_text, budget=user_budget)
                                 last_error = f"Status {resp.status}"
                                 if resp.status in (429, 503, 500):
                                     await asyncio.sleep(1.5)
@@ -2444,6 +2449,8 @@ async def stream_llm(message: str, history: list):
                                             if candidates:
                                                 parts = candidates[0].get("content", {}).get("parts", [])
                                                 for part in parts:
+                                                    if part.get("thought"):
+                                                        continue
                                                     t = part.get("text", "")
                                                     if t and (connected or t.strip()):
                                                         connected = True

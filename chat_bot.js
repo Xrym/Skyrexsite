@@ -1117,6 +1117,13 @@ document.addEventListener("DOMContentLoaded", () => {
                                 }
                             }
                             if (parsed.final) {
+                                if (isFirstToken) {
+                                    showTyping(false);
+                                    const rendered = appendMessage("bot", "");
+                                    botMsgDiv = rendered.msgDiv;
+                                    botContentDiv = rendered.contentDiv;
+                                    isFirstToken = false;
+                                }
                                 accumulatedText = parsed.final;
                                 if (botContentDiv) {
                                     botContentDiv.innerHTML = parseBotContent(accumulatedText);
