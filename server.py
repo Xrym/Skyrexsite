@@ -1273,7 +1273,7 @@ def sync_gpu_mentions_in_narrative(text: str) -> str:
     return new_before + line_part + new_after
 
 
-def extract_build_sum(text: str) -> Tuple[int, int]:
+def extract_build_sum(text: str) -> tuple:
     """Extracts (matched_item_count, exact_sum) from numbered PC build items 1..8."""
     if not text:
         return 0, 0
