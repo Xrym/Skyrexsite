@@ -269,23 +269,24 @@ class AvitoScraper:
         return True
 
     def update_expert_component_median(self, target_name: str, median_price: int, comp_type: str = ""):
-        """Обновляет среднюю/медианную цену в базе экспертных оценок expert_components."""
+        """Обновляет среднюю/медианную цену в базе медианных цен median_prices (condition='used')."""
         if not median_price or median_price <= 0:
             return
         try:
             with get_connection() as conn:
                 cur = conn.cursor()
                 cur.execute("""
-                    UPDATE expert_components
+                    UPDATE median_prices
                     SET price = ?, updated_at = CURRENT_TIMESTAMP
-                    WHERE componentname = ? OR componentname LIKE ?
+                    WHERE COALESCE(condition, 'used') = 'used'
+                      AND (componentname = ? OR componentname LIKE ?)
                 """, (median_price, target_name, f"%{target_name}%"))
                 affected = cur.rowcount
                 conn.commit()
                 if affected > 0:
-                    logger.info(f"  [DB] Обновлена экспертная цена '{target_name}': {median_price:,} ₽ (затронуто записей: {affected})")
+                    logger.info(f"  [DB] Обновлена медианная цена '{target_name}': {median_price:,} ₽ (затронуто записей: {affected})")
         except Exception as e:
-            logger.error(f"Ошибка обновления expert_components: {e}")
+            logger.error(f"Ошибка обновления median_prices: {e}")
 
     async def scrape_target_item(self, page, target_item: dict, category_key: str) -> List[Dict[str, Any]]:
         """Парсит конкретную модель (например 'Ryzen 5 5600' или 'RTX 3060')."""

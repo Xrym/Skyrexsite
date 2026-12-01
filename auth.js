@@ -549,22 +549,6 @@ const SkyrexAuth = {
             });
         }
 
-        // Admin Panel: Add Expert Component Form
-        if (this.dom.adminAddCompForm) {
-            this.dom.adminAddCompForm.addEventListener("submit", (e) => {
-                e.preventDefault();
-                const name = (document.getElementById("admin-comp-name")?.value || "").trim();
-                const category = document.getElementById("admin-comp-cat")?.value || "cpu";
-                const price = parseFloat(document.getElementById("admin-comp-price")?.value || "0");
-                const shop = document.getElementById("admin-comp-shop")?.value || "Авито";
-                const url = (document.getElementById("admin-comp-url")?.value || "").trim();
-                const comment = (document.getElementById("admin-comp-comment")?.value || "").trim();
-                if (name && price && url) {
-                    this.addAdminComponent({ name, category, price, shop, url, comment });
-                }
-            });
-        }
-
         // Admin Panel: Manual Subscription Form
         if (this.dom.adminManualSubForm) {
             this.dom.adminManualSubForm.addEventListener("submit", (e) => {
@@ -1862,59 +1846,6 @@ const SkyrexAuth = {
         } catch (e) {
             console.error("loadAdminComponents error:", e);
             container.innerHTML = `<div style="color:#ff3366; font-size:12px; padding:10px;">Ошибка загрузки каталога.</div>`;
-        }
-    },
-
-    async addAdminComponent(data) {
-        try {
-            const res = await fetch("/api/admin/components/add", {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "Authorization": `Bearer ${this.getToken()}`
-                },
-                body: JSON.stringify(data)
-            });
-            const resData = await res.json();
-            if (res.ok && resData.success) {
-                const nameInp = document.getElementById("admin-comp-name");
-                const priceInp = document.getElementById("admin-comp-price");
-                const urlInp = document.getElementById("admin-comp-url");
-                const commentInp = document.getElementById("admin-comp-comment");
-                if (nameInp) nameInp.value = "";
-                if (priceInp) priceInp.value = "";
-                if (urlInp) urlInp.value = "";
-                if (commentInp) commentInp.value = "";
-                this.loadAdminComponents();
-                const toastFn = (typeof showToast === "function") ? showToast : (window.showChatToast || null);
-                if (toastFn) toastFn("Комплектующая добавлена в каталог!", "success");
-            } else {
-                alert(resData.error || "Ошибка добавления детали");
-            }
-        } catch (e) {
-            console.error("addAdminComponent error:", e);
-        }
-    },
-
-    async deleteAdminComponent(compId) {
-        if (!confirm("Удалить деталь из каталога?")) return;
-        try {
-            const res = await fetch("/api/admin/components/delete", {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "Authorization": `Bearer ${this.getToken()}`
-                },
-                body: JSON.stringify({ component_id: compId })
-            });
-            const data = await res.json();
-            if (res.ok && data.success) {
-                this.loadAdminComponents();
-                const toastFn = (typeof showToast === "function") ? showToast : (window.showChatToast || null);
-                if (toastFn) toastFn("Деталь удалена", "success");
-            }
-        } catch (e) {
-            console.error("deleteAdminComponent error:", e);
         }
     },
 

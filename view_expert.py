@@ -94,7 +94,7 @@ def main():
         con.row_factory = sqlite3.Row
         cur = con.cursor()
         
-        query = "SELECT * FROM expert_components"
+        query = "SELECT * FROM median_prices"
         params = []
         if filter_type:
             query += " WHERE type = ?"

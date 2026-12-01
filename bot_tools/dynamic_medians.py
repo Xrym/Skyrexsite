@@ -77,12 +77,15 @@ def calculate_component_median_from_db(
     query_or_chip: str,
     category: Optional[str] = None,
     db_path: str = "catalog.db",
-    conn: Optional[sqlite3.Connection] = None
+    conn: Optional[sqlite3.Connection] = None,
+    condition: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
     """
-    Dynamically queries catalog.db (table 'products') for real secondary market (Avito) listings,
-    filters out non-working parts, combos and junk, and computes the true statistical median ($P_{50}$).
-    
+    Dynamically queries catalog.db (table 'products') for real listings:
+    - condition='used': secondary market (Avito)
+    - condition='new': retail stores (Wildberries, ОнлайнТрейд)
+    - condition=None: retail for psu/cooler/case, Avito for others (backward-compatible)
+    Filters out non-working parts, combos and junk, and computes the true statistical median (P50).
     100% Dynamic - ZERO hardcoded numbers in code!
     """
     if not query_or_chip:
@@ -106,7 +109,11 @@ def calculate_component_median_from_db(
             WHERE price >= 500 AND price <= 500000
         """
         sql_params = []
-        if cat_lower not in ("psu", "cooler", "case"):
+        if condition == "new":
+            query_sql += " AND shop NOT LIKE '%Авито%' AND url NOT LIKE '%avito%'"
+        elif condition == "used":
+            query_sql += " AND (shop LIKE '%Авито%' OR url LIKE '%avito%')"
+        elif cat_lower not in ("psu", "cooler", "case"):
             query_sql += " AND (shop LIKE '%Авито%' OR url LIKE '%avito%')"
 
         if cat_lower:
@@ -260,28 +267,98 @@ def calculate_component_median_from_db(
             conn.close()
 
 
+def sync_new_component_medians(conn: sqlite3.Connection) -> int:
+    """
+    Dynamically calculates median retail prices for NEW components from 'products'
+    (Wildberries, ОнлайнТрейд) and upserts them into 'median_prices' with condition='new'.
+    """
+    cur = conn.cursor()
+    new_targets = []
+
+    # 1. Dynamically discover GPU & CPU chipsets present in retail stores
+    retail_rows = cur.execute("""
+        SELECT category, name FROM products
+        WHERE category IN ('gpu', 'cpu')
+          AND shop NOT LIKE '%Авито%' AND url NOT LIKE '%avito%'
+          AND price >= 500 AND price <= 500000
+    """).fetchall()
+    seen_targets = set()
+    for cat, name in retail_rows:
+        chip = extract_chipset(name)
+        if chip and (cat, chip) not in seen_targets:
+            seen_targets.add((cat, chip))
+            new_targets.append((cat, chip))
+
+    # 2. Standard new component categories (RAM, SSD, Motherboards, PSUs, Coolers, Cases)
+    new_targets.extend([
+        ("ram", "16GB DDR4"),
+        ("ram", "32GB DDR4"),
+        ("ram", "16GB DDR5"),
+        ("ram", "32GB DDR5"),
+        ("ssd", "256GB NVMe SSD"),
+        ("ssd", "512GB NVMe SSD"),
+        ("ssd", "1TB NVMe SSD"),
+        ("motherboard", "H610"),
+        ("motherboard", "B760"),
+        ("motherboard", "B550"),
+        ("motherboard", "A520"),
+        ("motherboard", "B650"),
+        ("psu", "Блок питания 500W"),
+        ("psu", "Блок питания 600W"),
+        ("psu", "Блок питания 650W"),
+        ("psu", "Блок питания 750W"),
+        ("cooler", "Кулер для процессора"),
+        ("case", "Корпус XASTRA"),
+    ])
+
+    upserted = 0
+    for ctype, cname in new_targets:
+        res = calculate_component_median_from_db(cname, ctype, conn=conn, condition="new")
+        if not res or res.get("median", 0) <= 0:
+            continue
+        new_price = res["median"]
+        comment = f"Медиана новых ({res['count']} товаров WB/ОнлайнТрейд: {res['min']:,} – {res['max']:,} ₽)"
+        existing = cur.execute(
+            "SELECT id FROM median_prices WHERE lower(trim(type)) = ? AND lower(trim(componentname)) = ? AND COALESCE(condition, 'used') = 'new'",
+            (ctype.lower(), cname.lower())
+        ).fetchone()
+        if existing:
+            cur.execute("""
+                UPDATE median_prices
+                SET price = ?, comment = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+            """, (new_price, comment, existing[0]))
+        else:
+            cur.execute("""
+                INSERT INTO median_prices (type, componentname, mark, price, condition, comment, analogue, created_by, updated_at)
+                VALUES (?, ?, NULL, ?, 'new', ?, '', 'system_median_sync', CURRENT_TIMESTAMP)
+            """, (ctype, cname, new_price, comment))
+        upserted += 1
+    return upserted
+
+
 def sync_all_database_medians(db_path: str = "catalog.db") -> Dict[str, Any]:
     """
-    Recalculates all medians purely from live rows in 'products' table (Avito)
-    and updates 'expert_components' in catalog.db.
+    Recalculates all medians purely from live rows in 'products' table
+    and updates 'median_prices' in catalog.db (both 'used' Avito and 'new' retail).
     ZERO hardcoding! 100% dynamic calculation for the dynamic market.
     """
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
 
-    cur.execute("SELECT id, type, componentname, price FROM expert_components")
-    expert_rows = cur.fetchall()
+    cur.execute("SELECT id, type, componentname, price FROM median_prices WHERE COALESCE(condition, 'used') = 'used'")
+    median_rows = cur.fetchall()
 
     updated_count = 0
     results = {}
 
-    for row_id, ctype, cname, old_price in expert_rows:
-        res = calculate_component_median_from_db(cname, ctype, conn=conn)
+    for row_id, ctype, cname, old_price in median_rows:
+        res = calculate_component_median_from_db(cname, ctype, conn=conn, condition="used")
         if res and res["median"] > 0:
             new_price = res["median"]
             comment = f"Динамическая медианная цена ({res['count']} объявлений Авито: {res['min']:,} – {res['max']:,} ₽)"
             cur.execute("""
-                UPDATE expert_components 
+                UPDATE median_prices 
                 SET price = ?, comment = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
             """, (new_price, comment, row_id))
@@ -293,7 +370,8 @@ def sync_all_database_medians(db_path: str = "catalog.db") -> Dict[str, Any]:
                 "range": (res["min"], res["max"])
             }
 
+    new_upserted = sync_new_component_medians(conn)
     conn.commit()
     conn.close()
-    return {"updated": updated_count, "details": results}
+    return {"updated": updated_count, "new_upserted": new_upserted, "details": results}
 

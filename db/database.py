@@ -15,14 +15,14 @@ _DB_INITIALIZED = False
 _EXPERT_TABLES_INITIALIZED = False
 
 # High-concurrency in-memory caches (cleared automatically on writes or TTL expiry)
-_EXPERT_COMPONENTS_CACHE: Dict[str, Any] = {"data": None, "ts": 0.0}
+_MEDIAN_PRICES_CACHE: Dict[str, Any] = {"data": None, "ts": 0.0}
 _AI_RULES_CACHE: Dict[bool, Dict[str, Any]] = {}
 _PROMPT_TEMPLATE_CACHE: Dict[str, str] = {}
 
 def invalidate_db_cache():
-    """Clears in-memory caches for expert components, AI rules, and prompt templates."""
-    global _EXPERT_COMPONENTS_CACHE, _AI_RULES_CACHE, _PROMPT_TEMPLATE_CACHE
-    _EXPERT_COMPONENTS_CACHE = {"data": None, "ts": 0.0}
+    """Clears in-memory caches for median prices, AI rules, and prompt templates."""
+    global _MEDIAN_PRICES_CACHE, _AI_RULES_CACHE, _PROMPT_TEMPLATE_CACHE
+    _MEDIAN_PRICES_CACHE = {"data": None, "ts": 0.0}
     _AI_RULES_CACHE.clear()
     _PROMPT_TEMPLATE_CACHE.clear()
 
@@ -267,13 +267,20 @@ def init_expert_tables(force: bool = False):
     with get_connection() as conn:
         cursor = conn.cursor()
 
+        # Migrate legacy expert_components table -> median_prices
+        tables = {r[0] for r in cursor.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "expert_components" in tables and "median_prices" not in tables:
+            cursor.execute("ALTER TABLE expert_components RENAME TO median_prices;")
+            logger.info("Migrated table: expert_components -> median_prices")
+
         cursor.execute("""
-            CREATE TABLE IF NOT EXISTS expert_components (
+            CREATE TABLE IF NOT EXISTS median_prices (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 type TEXT NOT NULL,
                 componentname TEXT NOT NULL,
                 mark INTEGER DEFAULT 8,
                 price INTEGER NOT NULL,
+                condition TEXT NOT NULL DEFAULT 'used',
                 comment TEXT,
                 analogue TEXT,
                 created_by TEXT,
@@ -281,17 +288,19 @@ def init_expert_tables(force: bool = False):
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
         """)
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_expert_type ON expert_components(type);")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_expert_price ON expert_components(price);")
-
-        # Migrate schema: drop obsolete minprice column if present
-        cols = [r[1].lower() for r in cursor.execute("PRAGMA table_info(expert_components)").fetchall()]
+        cols = [r[1].lower() for r in cursor.execute("PRAGMA table_info(median_prices)").fetchall()]
+        if "condition" not in cols:
+            cursor.execute("ALTER TABLE median_prices ADD COLUMN condition TEXT NOT NULL DEFAULT 'used';")
+            logger.info("Migrated median_prices: added condition column ('used'/'new').")
         if "minprice" in cols:
             try:
-                cursor.execute("ALTER TABLE expert_components DROP COLUMN minprice;")
-                logger.info("Migrated expert_components: dropped obsolete minprice column.")
+                cursor.execute("ALTER TABLE median_prices DROP COLUMN minprice;")
             except Exception as e:
                 logger.warning(f"Could not drop minprice column: {e}")
+
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_median_type ON median_prices(type);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_median_price ON median_prices(price);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_median_condition ON median_prices(condition);")
 
         # AI learning rules / prompt directives
         cursor.execute("""
@@ -346,7 +355,7 @@ def init_expert_tables(force: bool = False):
             (cleanup_migration,),
         ).fetchone()
         if not migration_applied:
-            cursor.execute("DELETE FROM expert_components")
+            cursor.execute("DELETE FROM median_prices")
             prompt_row = cursor.execute(
                 "SELECT prompt_text FROM prompt_templates WHERE name = 'assistant_system'"
             ).fetchone()
@@ -633,7 +642,7 @@ def init_expert_tables(force: bool = False):
                     (rule["title"], rule["rule_text"], 1, "system"),
                 )
             cursor.execute("""
-                UPDATE expert_components
+                UPDATE median_prices
                 SET mark = NULL,
                     comment = 'Медианный рыночный ориентир цен (Авито Б/У)',
                     analogue = '',
@@ -688,16 +697,20 @@ def _normalized_expert_component_name(component_type: str, component_name: str) 
     return name
 
 
-def add_expert_component(data: Dict[str, Any]) -> int:
-    """Adds or replaces an expert component identified by type and name."""
+def upsert_median_price(data: Dict[str, Any]) -> int:
+    """Adds or updates a median price entry identified by type, condition, and name."""
     init_expert_tables()
     component_type = data.get("type", "other")
     component_name = data.get("name") or data.get("componentname", "Без названия")
+    condition = (data.get("condition") or "used").strip().lower()
+    if condition not in ("used", "new"):
+        condition = "used"
     values = (
         component_type,
         component_name,
         data.get("mark", 8),
         int(data.get("price", 0)),
+        condition,
         data.get("comment", ""),
         data.get("analogue", ""),
         data.get("created_by", ""),
@@ -708,10 +721,11 @@ def add_expert_component(data: Dict[str, Any]) -> int:
         cursor.execute("BEGIN IMMEDIATE")
         cursor.execute("""
             SELECT id, componentname, updated_at
-            FROM expert_components
+            FROM median_prices
             WHERE lower(trim(type)) = lower(trim(?))
+              AND COALESCE(condition, 'used') = ?
             ORDER BY updated_at DESC, id DESC
-        """, (component_type,))
+        """, (component_type, condition))
         existing_ids = [
             row["id"]
             for row in cursor.fetchall()
@@ -722,8 +736,8 @@ def add_expert_component(data: Dict[str, Any]) -> int:
         if existing_ids:
             component_id = existing_ids[0]
             cursor.execute("""
-                UPDATE expert_components
-                SET type = ?, componentname = ?, mark = ?, price = ?,
+                UPDATE median_prices
+                SET type = ?, componentname = ?, mark = ?, price = ?, condition = ?,
                     comment = ?, analogue = ?, created_by = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
             """, (*values, component_id))
@@ -731,14 +745,14 @@ def add_expert_component(data: Dict[str, Any]) -> int:
                 duplicate_ids = existing_ids[1:]
                 placeholders = ",".join("?" for _ in duplicate_ids)
                 cursor.execute(
-                    f"DELETE FROM expert_components WHERE id IN ({placeholders})",
+                    f"DELETE FROM median_prices WHERE id IN ({placeholders})",
                     duplicate_ids,
                 )
         else:
             cursor.execute("""
-                INSERT INTO expert_components (
-                    type, componentname, mark, price, comment, analogue, created_by, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                INSERT INTO median_prices (
+                    type, componentname, mark, price, condition, comment, analogue, created_by, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             """, values)
             component_id = cursor.lastrowid
 
@@ -746,52 +760,57 @@ def add_expert_component(data: Dict[str, Any]) -> int:
         invalidate_db_cache()
         return component_id
 
-def get_expert_components(limit: int = 100) -> List[Dict[str, Any]]:
-    """Retrieves the latest entry for each expert component (cached in memory)."""
+def get_median_prices(limit: int = 200, condition: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Retrieves the latest median price entries (cached in memory).
+    Optional condition filter: 'used' (Avito) or 'new' (retail stores).
+    """
     if limit <= 0:
         return []
 
-    global _EXPERT_COMPONENTS_CACHE
+    global _MEDIAN_PRICES_CACHE
     now = time.time()
-    if _EXPERT_COMPONENTS_CACHE["data"] is not None and (now - _EXPERT_COMPONENTS_CACHE["ts"] < 300.0):
-        return [dict(c) for c in _EXPERT_COMPONENTS_CACHE["data"][:limit]]
+    if _MEDIAN_PRICES_CACHE["data"] is None or (now - _MEDIAN_PRICES_CACHE["ts"] >= 300.0):
+        init_expert_tables()
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT id, type, componentname, mark, price, COALESCE(condition, 'used') AS condition,
+                       comment, analogue, created_by, created_at, updated_at
+                FROM median_prices
+                ORDER BY updated_at DESC, id DESC
+            """)
+            rows = cursor.fetchall()
 
-    init_expert_tables()
+        components = []
+        seen = set()
+        for row in rows:
+            component = dict(row)
+            key = (
+                component["type"].strip().casefold(),
+                component["condition"],
+                _normalized_expert_component_name(
+                    component["type"],
+                    component["componentname"],
+                ),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            component.pop("updated_at")
+            components.append(component)
+
+        _MEDIAN_PRICES_CACHE = {"data": components, "ts": now}
+
+    data = _MEDIAN_PRICES_CACHE["data"]
+    if condition:
+        data = [c for c in data if c.get("condition") == condition]
+    return [dict(c) for c in data[:limit]]
+
+def delete_median_price(comp_id: int) -> bool:
+    """Deletes a median price entry by ID."""
     with get_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("""
-            SELECT id, type, componentname, mark, price, comment,
-                   analogue, created_by, created_at, updated_at
-            FROM expert_components
-            ORDER BY updated_at DESC, id DESC
-        """)
-        rows = cursor.fetchall()
-
-    components = []
-    seen = set()
-    for row in rows:
-        component = dict(row)
-        key = (
-            component["type"].strip().casefold(),
-            _normalized_expert_component_name(
-                component["type"],
-                component["componentname"],
-            ),
-        )
-        if key in seen:
-            continue
-        seen.add(key)
-        component.pop("updated_at")
-        components.append(component)
-
-    _EXPERT_COMPONENTS_CACHE = {"data": components, "ts": now}
-    return [dict(c) for c in components[:limit]]
-
-def delete_expert_component(comp_id: int) -> bool:
-    """Deletes an expert component by ID."""
-    with get_connection() as conn:
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM expert_components WHERE id = ?", (comp_id,))
+        cursor.execute("DELETE FROM median_prices WHERE id = ?", (comp_id,))
         conn.commit()
         invalidate_db_cache()
         return cursor.rowcount > 0
@@ -903,13 +922,13 @@ def get_stats() -> Dict[str, Any]:
         total = conn.execute("SELECT COUNT(*) FROM products").fetchone()[0]
         by_shop = dict(conn.execute("SELECT shop, COUNT(*) FROM products GROUP BY shop").fetchall())
         by_cat = dict(conn.execute("SELECT category, COUNT(*) FROM products GROUP BY category").fetchall())
-        expert_count = conn.execute("SELECT COUNT(*) FROM expert_components").fetchone()[0]
+        median_count = conn.execute("SELECT COUNT(*) FROM median_prices").fetchone()[0]
         rules_count = conn.execute("SELECT COUNT(*) FROM ai_rules WHERE is_active = 1").fetchone()[0]
         return {
             "total_products": total,
             "by_shop": by_shop,
             "by_category": by_cat,
-            "expert_components_count": expert_count,
+            "median_prices_count": median_count,
             "ai_rules_count": rules_count
         }
 

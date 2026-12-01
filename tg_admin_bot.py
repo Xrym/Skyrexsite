@@ -13,9 +13,9 @@ import aiohttp
 import dotenv
 
 from db.database import (
-    add_expert_component,
-    get_expert_components,
-    delete_expert_component,
+    upsert_median_price,
+    get_median_prices,
+    delete_median_price,
     add_ai_rule,
     get_ai_rules,
     get_prompt_template,
@@ -592,7 +592,7 @@ class TelegramAdminBot:
                 f"  ├ 🟣 Wildberries (Новые): {by_shop.get('Wildberries', 0)}\n"
                 f"  └ 📦 Авито (Б/У рынок): {by_shop.get('Авито (Б/У)', 0)}\n\n"
                 f"• 🧠 <b>Обучающих правил ИИ:</b> {stats.get('ai_rules_count', 0)}\n"
-                f"• 🏷 <b>Рыночных ориентиров цен:</b> {stats.get('expert_components_count', 0)}\n"
+                f"• 🏷 <b>Рыночных ориентиров цен:</b> {stats.get('median_prices_count', 0)}\n"
             )
             await self.send_message(chat_id, msg)
 
@@ -601,7 +601,7 @@ class TelegramAdminBot:
                 await self.send_message(chat_id, "⚠️ Укажите ID комплектующего. Пример: <code>/del_comp 15</code>")
                 return
             comp_id = int(args[0])
-            if delete_expert_component(comp_id):
+            if delete_median_price(comp_id):
                 await self.send_message(chat_id, f"✅ Комплектующее #{comp_id} успешно удалено из базы.")
             else:
                 await self.send_message(chat_id, f"❌ Комплектующее #{comp_id} не найдено.")
@@ -1049,7 +1049,7 @@ class TelegramAdminBot:
             category = parts[2]
             page = int(parts[3])
 
-            if delete_expert_component(comp_id):
+            if delete_median_price(comp_id):
                 await self.answer_callback(cb_id, f"✅ Комплектующее #{comp_id} удалено")
             else:
                 await self.answer_callback(cb_id, f"❌ Комплектующее #{comp_id} не найдено")
@@ -1085,7 +1085,7 @@ class TelegramAdminBot:
                     "analogue": item_data.get("analogue", ""),
                     "created_by": str(user_id),
                 }
-                new_id = add_expert_component(component)
+                new_id = upsert_median_price(component)
                 del self.pending_actions[chat_id]
 
                 await self.answer_callback(cb_id, "Успешно сохранено!")

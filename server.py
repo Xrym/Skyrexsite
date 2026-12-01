@@ -101,45 +101,11 @@ dotenv.load_dotenv()
 DEBUG = os.getenv("DEBUG", "false").lower() == "true"
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
-# 1. Parse bot_db.js to obtain the structured catalog
-def load_bot_db():
-    db_path = os.path.join(PROJECT_ROOT, 'bot_db.js')
-    if not os.path.exists(db_path):
-        logger.warning(f"bot_db.js not found at {db_path}, catalog empty")
-        return {"components": [], "bestpc": []}
-
-    try:
-        with open(db_path, 'r', encoding='utf-8') as f:
-            content = f.read()
-
-        start_idx = content.find('{')
-        end_idx = content.rfind('};')
-        if start_idx == -1 or end_idx == -1:
-            logger.error("Could not find Javascript object bounds in bot_db.js")
-            return {"components": [], "bestpc": []}
-
-        json_like = content[start_idx:end_idx + 1]
-        json_like = re.sub(r'(?m)^(\s*)(\w+)\s*:', r'\1"\2":', json_like)
-        json_like = re.sub(r'(?m)^\s*//.*$', '', json_like)
-        db = json.loads(json_like)
-        logger.info(
-            "Loaded database: %s components, %s PC builds.",
-            len(db.get("components", [])),
-            len(db.get("bestpc", [])),
-        )
-        return db
-    except Exception as error:
-        logger.error("Failed to parse bot_db.js: %s", error)
-        return {"components": [], "bestpc": []}
-
-
-BOT_DB = load_bot_db()
-
+# 1. Database & hardware tools imports
 from bot_tools import search_price, format_price_results
 from bot_tools.hardware_matcher import match_expert_assessment, enrich_and_rank_products, extract_chipset
 from db.database import (
-    seed_from_bot_db, get_stats, get_connection, get_expert_components,
-    add_expert_component, delete_expert_component,
+    seed_from_bot_db, get_stats, get_connection, get_median_prices,
     add_ai_rule, get_ai_rules, delete_ai_rule, reset_ai_rules,
     get_prompt_template, update_prompt_template, reset_prompt_template
 )
@@ -157,9 +123,19 @@ from db.auth_db import (
 )
 from scraper.scheduler import BackgroundPriceScheduler
 
-# Ensure SQLite databases are initialized
+# Ensure SQLite databases are initialized & new component medians populated
 seed_from_bot_db()
 init_auth_db()
+try:
+    with get_connection() as _init_conn:
+        _new_cnt = _init_conn.execute("SELECT COUNT(*) FROM median_prices WHERE COALESCE(condition, 'used') = 'new'").fetchone()[0]
+        if _new_cnt == 0:
+            from bot_tools.dynamic_medians import sync_new_component_medians
+            _added = sync_new_component_medians(_init_conn)
+            _init_conn.commit()
+            logger.info(f"Populated {_added} new-component median prices on startup.")
+except Exception as _e:
+    logger.warning(f"Could not auto-populate new component medians on startup: {_e}")
 
 # 2. Hardware specs detector & budget extractor
 def extract_budget(text: str) -> Optional[int]:
@@ -356,7 +332,8 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
                 if not any(x['id'] == item['id'] for x in specific_results):
                     specific_results.append(item)
                     
-    expert_components = get_expert_components(limit=300)
+    expert_components = get_median_prices(limit=300, condition="used")
+    new_medians = get_median_prices(limit=300, condition="new")
     specific_results = enrich_and_rank_products(specific_results, expert_components)
 
     general_build_keywords = ['пк', 'сборк', 'собери', 'собрать', 'компьютер', 'системн', 'конфигурац']
@@ -807,16 +784,16 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
 
     # 1. Primary: Calculate real-time dynamic median directly from live Avito listings in catalog.db
     for chip in extracted_chips:
-        db_stat = calculate_component_median_from_db(chip)
+        db_stat = calculate_component_median_from_db(chip, condition="used")
         if db_stat and db_stat.get("median", 0) > 0:
             matched_expert_medians.append({
                 "componentname": chip,
                 "price": db_stat["median"],
-                "comment": f"Динамически рассчитано по {db_stat['count']} реальным объявлениям в базе: от {db_stat['min']:,} до {db_stat['max']:,} ₽"
+                "comment": f"Динамически рассчитано по {db_stat['count']} реальным объявлениям Авито: от {db_stat['min']:,} до {db_stat['max']:,} ₽"
             })
             seen_chips.add(chip)
 
-    # 2. Check expert_components in database for any items not covered above
+    # 2. Check median_prices (used) in database for any items not covered above
     for exp in expert_components:
         exp_name = exp.get("componentname", "")
         exp_chip = extract_chipset(exp_name)
@@ -828,26 +805,57 @@ def get_parsed_catalog_context(user_message: str, used_decision: Optional[str] =
         for p in specific_results:
             p_chip = extract_chipset(p.get("name", ""))
             if p_chip and p_chip not in seen_chips:
-                db_stat = calculate_component_median_from_db(p_chip, p.get("category", ""))
+                db_stat = calculate_component_median_from_db(p_chip, p.get("category", ""), condition="used")
                 if db_stat and db_stat.get("median", 0) > 0:
                     matched_expert_medians.append({
                         "componentname": p_chip,
                         "price": db_stat["median"],
-                        "comment": f"Динамически рассчитано по {db_stat['count']} реальным объявлениям в базе: от {db_stat['min']:,} до {db_stat['max']:,} ₽"
+                        "comment": f"Динамически рассчитано по {db_stat['count']} реальным объявлениям Авито: от {db_stat['min']:,} до {db_stat['max']:,} ₽"
                     })
                     seen_chips.add(p_chip)
 
+    # 3. Also gather NEW component median prices (Wildberries / ОнлайнТрейд) for single-item price queries & reference
+    matched_new_medians = []
+    seen_new_chips = set()
+    for chip in extracted_chips:
+        new_stat = calculate_component_median_from_db(chip, condition="new")
+        if new_stat and new_stat.get("median", 0) > 0:
+            matched_new_medians.append({
+                "componentname": chip,
+                "price": new_stat["median"],
+                "comment": f"Медиана новых ({new_stat['count']} товаров WB/ОнлайнТрейд: {new_stat['min']:,} – {new_stat['max']:,} ₽)"
+            })
+            seen_new_chips.add(chip)
+    for nm in new_medians:
+        nm_name = nm.get("componentname", "")
+        nm_chip = extract_chipset(nm_name)
+        if nm_chip and nm_chip in extracted_chips and nm_chip not in seen_new_chips:
+            matched_new_medians.append(nm)
+            seen_new_chips.add(nm_chip)
+        elif not is_build_request and any(w in nm_name.lower() for w in user_message.lower().split() if len(w) >= 3):
+            if nm_name.lower() not in seen_new_chips:
+                matched_new_medians.append(nm)
+                seen_new_chips.add(nm_name.lower())
+
     if matched_expert_medians:
-        context_parts.append("=== ДИНАМИЧЕСКИ РАССЧИТАННЫЕ МЕДИАННЫЕ ЦЕНЫ ИЗ БАЗЫ ДАННЫХ (АВИТО Б/У) ===")
+        context_parts.append("=== МЕДИАННЫЕ ЦЕНЫ ИЗ БАЗЫ ДАННЫХ (АВИТО Б/У) ===")
         for exp in matched_expert_medians:
             p_str = f"{exp['price']:,} руб".replace(",", " ")
             comm = f" — {exp['comment']}" if exp.get('comment') else ""
             context_parts.append(f"• {exp['componentname']}: {p_str}{comm}")
+
+    if matched_new_medians:
+        context_parts.append("=== МЕДИАННЫЕ ЦЕНЫ НА НОВЫЕ КОМПЛЕКТУЮЩИЕ (WILDBERRIES / ОНЛАЙНТРЕЙД) ===")
+        for nm in matched_new_medians:
+            p_str = f"{nm['price']:,} руб".replace(",", " ")
+            comm = f" — {nm['comment']}" if nm.get('comment') else ""
+            context_parts.append(f"• {nm['componentname']} (новый): {p_str}{comm}")
+
+    if matched_expert_medians or matched_new_medians:
         context_parts.append(
-            "⚠️ ПРАВИЛО МЕДИАННЫХ ЦЕН: При ответе на вопрос о цене, стоимости или рекомендации конкретной модели на вторичном рынке (Авито Б/У) "
-            "СТРОГО называй указанную выше динамически рассчитанную медианную цену из базы данных! "
-            "КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО завышать или занижать медиану ради подгонки под бюджет! "
-            "Если сборка не влезает в бюджет с честными медианами — честно предупреди о минимальном честном пороге входа для полноценного ПК с дискретной видеокартой!"
+            "⚠️ ПРАВИЛО МЕДИАННЫХ ЦЕН: При ответе на вопрос о цене или стоимости конкретного компонента (как Б/У, так и нового) "
+            "СТРОГО опирайся на указанные выше медианные цены из таблицы median_prices и актуальные товары каталога! "
+            "КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО завышать или занижать медиану ради подгонки под бюджет!"
         )
 
     all_products = specific_results + [p for p in cat_items if not any(x['id'] == p['id'] for x in specific_results)]
@@ -1116,12 +1124,12 @@ def auto_fit_build_to_budget(text: str, budget: int) -> str:
                 ram_nl = ram_item["name"].lower()
                 if "ddr5" in ram_nl:
                     cur.execute(
-                        "SELECT componentname, price FROM expert_components WHERE type = 'ram' AND componentname LIKE '%ddr5%' AND price < ? ORDER BY price ASC LIMIT 1",
+                        "SELECT componentname, price FROM median_prices WHERE type = 'ram' AND COALESCE(condition, 'used') = 'used' AND componentname LIKE '%ddr5%' AND price < ? ORDER BY price ASC LIMIT 1",
                         (ram_item["price"],)
                     )
                 else:
                     cur.execute(
-                        "SELECT componentname, price FROM expert_components WHERE type = 'ram' AND componentname LIKE '%ddr4%' AND price < ? ORDER BY price ASC LIMIT 1",
+                        "SELECT componentname, price FROM median_prices WHERE type = 'ram' AND COALESCE(condition, 'used') = 'used' AND componentname LIKE '%ddr4%' AND price < ? ORDER BY price ASC LIMIT 1",
                         (ram_item["price"],)
                     )
                 ram_row = cur.fetchone()
@@ -1146,7 +1154,7 @@ def auto_fit_build_to_budget(text: str, budget: int) -> str:
             ssd_item = items.get(6)
             if ssd_item:
                 cur.execute(
-                    "SELECT componentname, price FROM expert_components WHERE type = 'ssd' AND price < ? ORDER BY price ASC LIMIT 1",
+                    "SELECT componentname, price FROM median_prices WHERE type = 'ssd' AND COALESCE(condition, 'used') = 'used' AND price < ? ORDER BY price ASC LIMIT 1",
                     (ssd_item["price"],)
                 )
                 ssd_row = cur.fetchone()
@@ -1169,8 +1177,8 @@ def auto_fit_build_to_budget(text: str, budget: int) -> str:
         # 3. Подбираем лучшую видеокарту под оставшийся бюджет
         cur.execute("""
             SELECT componentname, price 
-            FROM expert_components 
-            WHERE type = 'gpu' AND price <= ? 
+            FROM median_prices 
+            WHERE type = 'gpu' AND COALESCE(condition, 'used') = 'used' AND price <= ? 
             ORDER BY price DESC 
             LIMIT 1
         """, (available_for_gpu,))
@@ -1265,6 +1273,29 @@ def sync_gpu_mentions_in_narrative(text: str) -> str:
     return new_before + line_part + new_after
 
 
+def extract_build_sum(text: str) -> Tuple[int, int]:
+    """Extracts (matched_item_count, exact_sum) from numbered PC build items 1..8."""
+    if not text:
+        return 0, 0
+    normalized = re.sub(r'<\/?(?:li|ul|ol)[^>]*>', '\n', text)
+    normalized = re.sub(r'<br\s*\/?>', '\n', normalized)
+    normalized = re.sub(r'([^\n>])\s*((?:<[^>]+>)*\s*\b[1-8]\.\s*(?:<[^>]+>)*[А-ЯA-Z])', r'\1\n\2', normalized)
+    item_pattern = re.compile(
+        r'^\s*(?:<[^>]+>)*\s*([1-8])[\.\)]\s*(?:<[^>]+>)*\s*(.*?)\s*(?:—|–|-)\s*([\d\s\xa0]{3,})\s*(?:руб|₽)',
+        re.IGNORECASE
+    )
+    unique_pos = {}
+    for line in normalized.split('\n'):
+        m = item_pattern.search(line.strip())
+        if m:
+            num = int(m.group(1))
+            raw_p = re.sub(r'[\s\xa0]', '', m.group(3))
+            if raw_p.isdigit():
+                p_val = int(raw_p)
+                if 500 <= p_val <= 300000:
+                    unique_pos[num] = p_val
+    return len(unique_pos), sum(unique_pos.values())
+
 def sync_exact_total_sum(text: str, budget: Optional[int] = None) -> str:
     """Парсит цены из всех позиций сборки (Процессор, Плата, Кулер, Память, Видеокарта, SSD, БП, Корпус)
     и заменяет строку 'Точная суммарная стоимость:' на математически точную сумму без галлюцинаций.
@@ -1281,15 +1312,16 @@ def sync_exact_total_sum(text: str, budget: Optional[int] = None) -> str:
     try:
         with get_connection() as conn:
             cur = conn.cursor()
-            cur.execute("SELECT componentname, price FROM expert_components WHERE type = 'gpu'")
+            cur.execute("SELECT componentname, price FROM median_prices WHERE type = 'gpu' AND COALESCE(condition, 'used') = 'used'")
             expert_gpu_medians = cur.fetchall()
     except Exception:
         expert_gpu_medians = []
 
     # Ищем строки нумерованных позиций сборки: например '1. Процессор ... — 10 800 руб.'
-    # Поддерживаем как разделение по переводам строк, так и по <br> / <li>
+    # Поддерживаем как разделение по переводам строк, так и по <br> / <li> и склеенные пункты
     normalized = re.sub(r'<\/?(?:li|ul|ol)[^>]*>', '\n', text)
     normalized = re.sub(r'<br\s*\/?>', '\n', normalized)
+    normalized = re.sub(r'([^\n>])\s*((?:<[^>]+>)*\s*\b[1-8]\.\s*(?:<[^>]+>)*[А-ЯA-Z])', r'\1\n\2', normalized)
     lines = normalized.split('\n')
     item_prices = []
 
@@ -1355,7 +1387,7 @@ def sync_exact_total_sum(text: str, budget: Optional[int] = None) -> str:
         # Очищаем возможные фейковые приписки о превышении бюджета или невозможности уложиться, если сборка вошла в бюджет
         if budget and exact_sum <= budget:
             text = re.sub(
-                r'Превышение бюджета\s*[:—–-]?\s*[\d\s\xa0]+(?:\s*руб\.?|₽)?',
+                r'(?:<br\s*\/?>|\n)?\s*(?:<b>)?\s*(?:Превышение бюджета|Не хватает до минимального порога)[^:\n<—–-]*[:—–-]?(?:<\/b>)?\s*[\d\s\xa0]+(?:\s*руб\.?|₽)?\s*(?:<\/b>)?',
                 '',
                 text,
                 flags=re.IGNORECASE
@@ -1365,6 +1397,12 @@ def sync_exact_total_sum(text: str, budget: Optional[int] = None) -> str:
                 '',
                 text,
                 flags=re.IGNORECASE | re.DOTALL
+            )
+            text = re.sub(
+                r'Собрать полноценный игровой компьютер[^\n<]*?(?:невозможно|превышает эту сумму)[^\n<]*(?:<br\s*\/?>|\n)?',
+                '',
+                text,
+                flags=re.IGNORECASE
             )
 
         # 3. Регулярное выражение для захвата ЛЮБОГО блока суммы (включая многократные цены/переводы строк)
@@ -1610,11 +1648,14 @@ def clean_marketplace_links(text: str, budget: Optional[int] = None) -> str:
     # 1. Заменяем любые упоминания 'Deepcool GAMERSTORM' / 'DeepCool GAMERSTORM' / 'DeepCool PF...' на 'GamerStorm'
     text = re.sub(r'(?i)deepcool\s+gamerstorm', 'GamerStorm', text)
     text = re.sub(r'(?i)deepcool\s*(pf\d+[xd]?)', r'GamerStorm \1', text)
+    # 1b. Исправляем частую опечатку нейросети и лишнее экранирование скобок в URL
+    text = re.sub(r'(?i)операционн(ую|ой|ая)\s+памят', r'оперативн\1 памят', text)
+    text = text.replace(r'\(', '(').replace(r'\)', ')')
 
     # 2. Преобразование Markdown-ссылок [текст](url) в чистый HTML
     def md_link_replacer(match):
         title = match.group(1).strip()
-        url = match.group(2).strip()
+        url = match.group(2).strip().replace(r'\(', '(').replace(r'\)', ')')
         shop = "Авито"
         if "wildberries.ru" in url:
             shop = "Wildberries"
@@ -1821,16 +1862,17 @@ def is_pc_build_request(message: str, history: list = None) -> bool:
 def build_system_instruction(dynamic_context="", user_message="", history=None, used_decision=None):
     from db.database import (
         get_ai_rules,
-        get_expert_components,
+        get_median_prices,
         get_prompt_template,
     )
 
     try:
-        db_components = get_expert_components(limit=150)
-        components = db_components if db_components else BOT_DB.get("components", [])
+        used_medians = get_median_prices(limit=150, condition="used")
+        new_medians = get_median_prices(limit=150, condition="new")
     except Exception as error:
-        logger.error("Error loading expert components: %s", error)
-        components = BOT_DB.get("components", [])
+        logger.error("Error loading median prices: %s", error)
+        used_medians = []
+        new_medians = []
 
     ai_rules = get_ai_rules(active_only=True)
     base_prompt = get_prompt_template("assistant_system")
@@ -1847,37 +1889,25 @@ def build_system_instruction(dynamic_context="", user_message="", history=None, 
             rule_text = r.get("rule_text", "").strip()
             rules_text += f"• [Правило #{rule_id} — {title}]: {rule_text}\n\n"
 
-    catalog_text = "=== МЕДИАННЫЕ РЫНОЧНЫЕ ЦЕНЫ КОМПЛЕКТУЮЩИХ (АВИТО Б/У) ===\n\n"
-    for component in components:
-        comp_name = component.get('componentname', 'Без названия')
-        avito_query = urllib.parse.quote_plus(comp_name)
-        avito_url = f"https://www.avito.ru/all?q={avito_query}"
-        catalog_text += (
-            f"- {comp_name} "
-            f"({component.get('type', 'other').upper()}). "
-        )
-        if component.get('price'):
-            catalog_text += f"Медианная рыночная цена: {component['price']} руб. "
-        catalog_text += f"Ссылка на поиск Авито: {avito_url}."
-        catalog_text += "\n"
+    catalog_text = ""
+    if used_medians:
+        catalog_text += "=== МЕДИАННЫЕ РЫНОЧНЫЕ ЦЕНЫ КОМПЛЕКТУЮЩИХ (АВИТО Б/У) ===\n\n"
+        for component in used_medians:
+            comp_name = component.get('componentname', 'Без названия')
+            avito_query = urllib.parse.quote_plus(comp_name)
+            avito_url = f"https://www.avito.ru/all?q={avito_query}"
+            catalog_text += f"- {comp_name} ({component.get('type', 'other').upper()}). "
+            if component.get('price'):
+                catalog_text += f"Медианная рыночная цена: {component['price']} руб. "
+            catalog_text += f"Ссылка на поиск Авито: {avito_url}.\n"
 
-    catalog_text += "\nГОТОВЫЕ ОПТИМИЗИРОВАННЫЕ СБОРКИ ПК (Б/У):\n"
-    for pc in BOT_DB.get("bestpc", []):
-        catalog_text += (
-            f"- Сборка \"{pc.get('pcname', 'Без названия')}\". "
-            f"Стоимость: {pc.get('pcprice', 'N/A')} руб. "
-        )
-        parts = []
-        for component in pc.get("components", []):
-            part = f"{component.get('name', '')} ({component.get('price', '')} руб)"
-            if component.get("comment"):
-                part += f" - {component['comment']}"
-            parts.append(part)
-        catalog_text += "Состав сборки:\n  " + "\n  ".join(parts) + "\n"
-        comment = pc.get("pccomment", "").replace("\n", " ")
-        if comment:
-            catalog_text += f"  Вердикт эксперта: {comment}\n"
-        catalog_text += "\n"
+    if new_medians:
+        catalog_text += "\n=== МЕДИАННЫЕ РЫНОЧНЫЕ ЦЕНЫ НА НОВЫЕ КОМПЛЕКТУЮЩИЕ (WILDBERRIES / ОНЛАЙНТРЕЙД) ===\n\n"
+        for component in new_medians:
+            comp_name = component.get('componentname', 'Без названия')
+            catalog_text += f"- {comp_name} ({component.get('type', 'other').upper()}, новый). "
+            if component.get('price'):
+                catalog_text += f"Медианная цена нового: {component['price']} руб.\n"
 
     prompt_sections = [base_prompt.strip()]
     if rules_text:
@@ -3186,7 +3216,7 @@ async def handle_admin_components_list(request):
     admin = await _check_admin(request)
     if not admin:
         return web.json_response({"success": False, "error": "Доступ запрещен."}, status=403)
-    components = await asyncio.to_thread(get_expert_components, 200)
+    components = await asyncio.to_thread(get_median_prices, 300)
     return web.json_response({"success": True, "components": components})
 
 async def handle_admin_catalog_list(request):
@@ -3231,29 +3261,6 @@ async def handle_admin_catalog_list(request):
         logger.error(f"handle_admin_catalog_list error: {err}")
         return web.json_response({"success": False, "error": f"Ошибка базы данных: {err}"}, status=500)
     return web.json_response({"success": True, "products": products, "total": len(products)})
-
-async def handle_admin_components_add(request):
-    admin = await _check_admin(request)
-    if not admin:
-        return web.json_response({"success": False, "error": "Доступ запрещен."}, status=403)
-    try:
-        data = await request.json()
-    except Exception:
-        return web.json_response({"success": False, "error": "Некорректный JSON."}, status=400)
-    comp_id = await asyncio.to_thread(add_expert_component, data)
-    return web.json_response({"success": True, "component_id": comp_id})
-
-async def handle_admin_components_delete(request):
-    admin = await _check_admin(request)
-    if not admin:
-        return web.json_response({"success": False, "error": "Доступ запрещен."}, status=403)
-    try:
-        data = await request.json()
-    except Exception:
-        return web.json_response({"success": False, "error": "Некорректный JSON."}, status=400)
-    comp_id = int(data.get("component_id") or 0)
-    ok = await asyncio.to_thread(delete_expert_component, comp_id)
-    return web.json_response({"success": ok})
 
 async def handle_admin_payments_list(request):
     admin = await _check_admin(request)
@@ -3420,18 +3427,65 @@ async def handle_chat(request):
             )
             await response.prepare(request)
             try:
-                full_stream_chunks = []
-                async for chunk in stream_llm(message, history):
-                    full_stream_chunks.append(chunk)
-                    payload = json.dumps({"chunk": chunk}, ensure_ascii=False)
-                    await response.write(f"data: {payload}\n\n".encode('utf-8'))
+                is_build_with_budget = bool(
+                    user_budget
+                    and is_pc_build_request(message, history)
+                    and check_used_decision(message, history) is not None
+                )
+                if is_build_with_budget:
+                    # Variant A: Two-stage buffered build generation & budget verification
+                    raw_stage1 = await call_llm(message, history)
+                    final_raw = raw_stage1
+                    if raw_stage1 and not raw_stage1.startswith("⚠️"):
+                        cnt, exact_sum = extract_build_sum(raw_stage1)
+                        if cnt >= 4 and exact_sum > user_budget:
+                            # Check if budget is realistically achievable based on dynamic market mins
+                            used_dec = check_used_decision(message, history)
+                            ssd_cap = extract_ssd_capacity(message, history)
+                            try:
+                                with get_connection() as _mconn:
+                                    _mins = get_cached_market_mins(_mconn, used_dec, ssd_cap)
+                                    _total_min = sum(_mins.values())
+                            except Exception:
+                                _total_min = 0
 
-                accumulated = "".join(full_stream_chunks)
-                if accumulated and not accumulated.startswith("⚠️"):
-                    final_text = clean_marketplace_links(accumulated, budget=user_budget)
-                    if final_text and final_text != accumulated:
-                        payload = json.dumps({"final": final_text}, ensure_ascii=False)
+                            if user_budget >= _total_min:
+                                logger.info(
+                                    f"Two-stage build rebalance: Stage 1 sum {exact_sum:,} > budget {user_budget:,}. "
+                                    f"Requesting LLM Stage 2 rebalance..."
+                                )
+                                retry_history = list(history) + [
+                                    {"sender": "user", "text": message},
+                                    {"sender": "bot", "text": raw_stage1}
+                                ]
+                                retry_msg = (
+                                    f"Твоя предложенная сборка суммарно стоит {exact_sum:,} руб., что превышает бюджет клиента "
+                                    f"({user_budget:,} руб.) на {exact_sum - user_budget:,} руб. "
+                                    f"Пересобери конфигурацию заново из каталога так, чтобы сохранить максимальный игровой баланс "
+                                    f"(используй только разрешенные новые БП из ОнлайнТрейд/WB, не Б/У БП с Авито, и корпус XASTRA), "
+                                    f"строго уложиться в {user_budget:,} руб. (сумма <= {user_budget:,} руб.), "
+                                    f"и полностью обнови 'Примечание эксперта' под новую сборку. Сразу выведи итоговый вариант."
+                                )
+                                raw_stage2 = await call_llm(retry_msg, retry_history)
+                                if raw_stage2 and not raw_stage2.startswith("⚠️"):
+                                    final_raw = raw_stage2
+
+                    final_text = clean_marketplace_links(final_raw, budget=user_budget)
+                    payload = json.dumps({"final": final_text}, ensure_ascii=False)
+                    await response.write(f"data: {payload}\n\n".encode('utf-8'))
+                else:
+                    full_stream_chunks = []
+                    async for chunk in stream_llm(message, history):
+                        full_stream_chunks.append(chunk)
+                        payload = json.dumps({"chunk": chunk}, ensure_ascii=False)
                         await response.write(f"data: {payload}\n\n".encode('utf-8'))
+
+                    accumulated = "".join(full_stream_chunks)
+                    if accumulated and not accumulated.startswith("⚠️"):
+                        final_text = clean_marketplace_links(accumulated, budget=user_budget)
+                        if final_text and final_text != accumulated:
+                            payload = json.dumps({"final": final_text}, ensure_ascii=False)
+                            await response.write(f"data: {payload}\n\n".encode('utf-8'))
 
                 await response.write(b"data: [DONE]\n\n")
             except Exception as se:
@@ -3516,8 +3570,6 @@ async def init_app():
     app.router.add_post('/api/admin/prompt/update', handle_admin_prompt_update)
     app.router.add_post('/api/admin/prompt/reset', handle_admin_prompt_reset)
     app.router.add_get('/api/admin/components', handle_admin_components_list)
-    app.router.add_post('/api/admin/components/add', handle_admin_components_add)
-    app.router.add_post('/api/admin/components/delete', handle_admin_components_delete)
     app.router.add_get('/api/admin/catalog', handle_admin_catalog_list)
     app.router.add_get('/api/admin/products', handle_admin_catalog_list)
     app.router.add_get('/api/admin/payments', handle_admin_payments_list)
@@ -3527,10 +3579,10 @@ async def init_app():
     app.router.add_post('/api/admin/support/delete', handle_admin_support_delete)
     app.router.add_post('/api/admin/users/delete', handle_admin_user_delete)
     
-    # Public API for expert catalog & rules (non-blocking)
-    async def handle_expert_components(request):
-        from db.database import get_expert_components
-        components = await asyncio.to_thread(get_expert_components, 200)
+    # Public API for median prices & rules (non-blocking)
+    async def handle_median_prices(request):
+        from db.database import get_median_prices
+        components = await asyncio.to_thread(get_median_prices, 300)
         return web.json_response({"components": components})
 
     async def handle_ai_rules(request):
@@ -3538,7 +3590,8 @@ async def init_app():
         rules = await asyncio.to_thread(get_ai_rules, True)
         return web.json_response({"rules": rules})
 
-    app.router.add_get('/api/expert-components', handle_expert_components)
+    app.router.add_get('/api/median-prices', handle_median_prices)
+    app.router.add_get('/api/expert-components', handle_median_prices)
     app.router.add_get('/api/ai-rules', handle_ai_rules)
 
     # HTML pages
