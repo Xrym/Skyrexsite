@@ -2181,14 +2181,6 @@ def build_system_instruction(dynamic_context="", user_message="", history=None, 
                 "Строго соблюдай все 8 нумерованных позиций, точный бюджет и корпус ТОЛЬКО бренда XASTRA!"
             )
 
-        if used_decision is not None and "оптимизируй мою ручную сборку" in (user_message or "").lower():
-            prompt_sections.append(
-                "🔧 РЕЖИМ ОПТИМИЗАЦИИ РУЧНОЙ СБОРКИ КЛИЕНТА:\n"
-                "Клиент передал свою текущую конфигурацию из визуализатора. Проанализируй её: "
-                "если клиент заменил компонент (например, видеокарту) или спросил, что лучше — честно оцени замену, "
-                "сохрани совместимую основу и оптимизируй сборку в рамках её суммарного бюджета (не сбрасывая класс ПК к более дешёвому)."
-            )
-
         if used_decision is not None and user_ssd_cap:
             cap_str = f"{user_ssd_cap // 1024} ТБ" if user_ssd_cap >= 1024 else f"{user_ssd_cap} ГБ"
             prompt_sections.append(

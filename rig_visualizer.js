@@ -236,7 +236,7 @@
                         </div>
                         <div class="pc-rig-footer-actions">
                             <button type="button" class="rig-btn-secondary" onclick="SkyrexRig.resetBuild()" title="Сбросить выбранные детали">Сбросить</button>
-                            <button type="button" class="rig-btn-ai" onclick="SkyrexRig.optimizeWithAI()">✨ Оптимизировать с SKYREX AI</button>
+                            <button type="button" class="rig-btn-ai" onclick="SkyrexRig.buildWithAI()">${totalDisplay !== '?' ? `✨ Собрать за ${totalDisplay} с SKYREX AI` : '✨ Собрать с SKYREX AI'}</button>
                         </div>
                     </div>
                 </div>
@@ -1027,7 +1027,7 @@
                     </div>
                     <div class="rig-picker-ai-note">
                         <span>✨ Хотите максимальную производительность за ваш бюджет?</span>
-                        <button type="button" class="rig-btn-ai-inline" onclick="document.getElementById('rig-picker-modal').classList.remove('active'); SkyrexRig.optimizeWithAI();">Доверить подбор ИИ</button>
+                        <button type="button" class="rig-btn-ai-inline" onclick="document.getElementById('rig-picker-modal').classList.remove('active'); SkyrexRig.buildWithAI();">Доверить подбор ИИ</button>
                     </div>
                 </div>
             `;
@@ -1116,21 +1116,18 @@
             this.render();
         },
 
-        optimizeWithAI() {
+        buildWithAI() {
             let totalSum = 0;
-            const parts = Object.values(this.state.items || {})
-                .filter(i => i.name && i.name !== '?')
-                .map(i => {
-                    const digits = String(i.price || '').replace(/\D/g, '');
+            Object.values(this.state.items || {}).forEach(i => {
+                if (i && i.name && i.name !== '?' && i.price && i.price !== '?') {
+                    const digits = String(i.price).replace(/\D/g, '');
                     const num = digits ? parseInt(digits, 10) : 0;
                     if (num > 0) totalSum += num;
-                    const priceStr = num > 0 ? `${num.toLocaleString('ru-RU')} руб.` : '?';
-                    return `${i.category}: ${i.name} (${priceStr})`;
-                });
+                }
+            });
 
-            const totalLine = totalSum > 0 ? `\nОбщая стоимость моей сборки: ${totalSum.toLocaleString('ru-RU')} руб.` : '';
-            const promptText = parts.length > 0
-                ? `Оптимизируй мою ручную сборку и подбери лучшие новые и б/у комплектующие:\n${parts.join('\n')}${totalLine}`
+            const promptText = totalSum > 0
+                ? `Собери оптимальный игровой ПК за ${totalSum.toLocaleString('ru-RU')} руб.`
                 : `Собери оптимальный игровой ПК под мой бюджет с лучшим соотношением цены и производительности.`;
 
             if (window.SkyrexAuth && !window.SkyrexAuth.currentUser) {
