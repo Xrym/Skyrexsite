@@ -1022,8 +1022,18 @@
                     <div class="rig-picker-search-wrap">
                         <input type="text" id="rig-picker-search" class="rig-picker-search" placeholder="Поиск модели...">
                     </div>
-                    <div class="rig-picker-list" id="rig-picker-list">
-                        <div class="rig-picker-loading">Загрузка актуальных цен...</div>
+                    <div class="rig-picker-list" id="rig-picker-list" aria-busy="true" aria-label="Загрузка комплектующих">
+                        <div class="rig-skeleton-list">
+                            ${Array(5).fill(`
+                                <div class="rig-skeleton-item">
+                                    <div class="rig-skeleton-lines">
+                                        <div class="skyrex-skeleton rig-skeleton-line-title"></div>
+                                        <div class="skyrex-skeleton rig-skeleton-line-meta"></div>
+                                    </div>
+                                    <div class="skyrex-skeleton rig-skeleton-price"></div>
+                                </div>
+                            `).join('')}
+                        </div>
                     </div>
                     <div class="rig-picker-ai-note">
                         <span>✨ Хотите максимальную производительность за ваш бюджет?</span>
@@ -1039,11 +1049,27 @@
             const renderList = (query = '') => {
                 const listEl = document.getElementById('rig-picker-list');
                 if (!listEl) return;
+                listEl.setAttribute('aria-busy', 'false');
                 const q = query.trim().toLowerCase();
                 const filtered = q ? items.filter(i => i.name.toLowerCase().includes(q)) : items;
 
                 if (filtered.length === 0) {
-                    listEl.innerHTML = '<div class="rig-picker-empty">Ничего не найдено</div>';
+                    listEl.innerHTML = `
+                        <div class="skyrex-empty-state">
+                            <div class="skyrex-empty-icon" aria-hidden="true">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <circle cx="11" cy="11" r="8"></circle>
+                                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                                </svg>
+                            </div>
+                            <div class="skyrex-empty-title">${q ? 'Ничего не найдено' : 'Каталог временно пуст'}</div>
+                            <div class="skyrex-empty-desc">${q ? 'Попробуйте изменить поисковый запрос или сбросить фильтр.' : 'Позиции в этой категории сейчас обновляются. Вы можете доверить подбор ИИ-консультанту.'}</div>
+                            ${q
+                                ? `<button type="button" class="skyrex-empty-action" onclick="const inp = document.getElementById('rig-picker-search'); if(inp){ inp.value=''; inp.dispatchEvent(new Event('input')); inp.focus(); }">Сбросить поиск</button>`
+                                : `<button type="button" class="skyrex-empty-action" onclick="document.getElementById('rig-picker-modal').classList.remove('active'); SkyrexRig.buildWithAI();">Подобрать с ИИ</button>`
+                            }
+                        </div>
+                    `;
                     return;
                 }
 

@@ -39,7 +39,7 @@
       }
     }
     </script>
-    <link rel="stylesheet" href="style.css?v=20261201-03">
+    <link rel="stylesheet" href="style.css?v=20261203-02">
 </head>
 
 <body>
@@ -55,8 +55,8 @@
                 <a href="#hero">AI Консультант</a>
                 <a href="javascript:void(0)"
                     onclick="if(window.SkyrexAuth) SkyrexAuth.openSupportModal();">Техподдержка</a>
-                <a href="javascript:void(0)" id="nav-admin-link" style="color: #ff3366; font-weight: 700;"
-                    onclick="if(window.SkyrexAuth) SkyrexAuth.openAdminPanel();">🛠️ Панель админа</a>
+                <a href="javascript:void(0)" id="nav-admin-link" class="nav-admin-link"
+                    onclick="if(window.SkyrexAuth) SkyrexAuth.openAdminPanel();">Панель админа</a>
                 <a href="#about">О нас</a>
                 <a href="#contacts">Контакты</a>
             </nav>
@@ -94,7 +94,22 @@
                         <div class="chat-window">
                             <div class="chat-header">
                                 <div class="chat-avatar">
-                                    <div class="avatar-icon">🤖</div>
+                                    <div class="avatar-icon" aria-hidden="true">
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"
+                                            viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                            stroke-linecap="round" stroke-linejoin="round">
+                                            <rect x="4" y="4" width="16" height="16" rx="2"></rect>
+                                            <rect x="9" y="9" width="6" height="6"></rect>
+                                            <path d="M15 2v2"></path>
+                                            <path d="M15 20v2"></path>
+                                            <path d="M2 15h2"></path>
+                                            <path d="M2 9h2"></path>
+                                            <path d="M20 15h2"></path>
+                                            <path d="M20 9h2"></path>
+                                            <path d="M9 2v2"></path>
+                                            <path d="M9 20v2"></path>
+                                        </svg>
+                                    </div>
                                     <div class="online-indicator"></div>
                                 </div>
                                 <div class="chat-user-info">
@@ -170,32 +185,82 @@
 
                 <div class="bot-features-grid">
                     <div class="bot-feature-card">
-                        <div class="bot-feature-icon">🛒</div>
+                        <div class="bot-feature-icon" aria-hidden="true">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+                                fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+                                stroke-linejoin="round">
+                                <line x1="12" y1="1" x2="12" y2="23"></line>
+                                <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+                            </svg>
+                        </div>
                         <h3>Реальные цены</h3>
-                        <p>Парсер собирает актуальные цены, наличие и ссылки из каталога с официальной
-                            гарантией.</p>
+                        <p>Актуальные рыночные цены, наличие и ссылки из каталога на новые и б/у комплектующие.</p>
                     </div>
                     <div class="bot-feature-card">
-                        <div class="bot-feature-icon">🤖</div>
+                        <div class="bot-feature-icon" aria-hidden="true">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+                                fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+                                stroke-linejoin="round">
+                                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                                <path d="M8 10h.01"></path>
+                                <path d="M12 10h.01"></path>
+                                <path d="M16 10h.01"></path>
+                            </svg>
+                        </div>
                         <h3>Живой AI-Диалог</h3>
-                        <p>Никаких неудобных кнопок — свободное общение с умной нейросетью на естественном
-                            языке.</p>
+                        <p>Свободное общение с ИИ-инженером на естественном языке без сложных форм и фильтров.</p>
                     </div>
                     <div class="bot-feature-card">
-                        <div class="bot-feature-icon">🛠️</div>
+                        <div class="bot-feature-icon" aria-hidden="true">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+                                fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+                                stroke-linejoin="round">
+                                <line x1="4" y1="21" x2="4" y2="14"></line>
+                                <line x1="4" y1="10" x2="4" y2="3"></line>
+                                <line x1="12" y1="21" x2="12" y2="12"></line>
+                                <line x1="12" y1="8" x2="12" y2="3"></line>
+                                <line x1="20" y1="21" x2="20" y2="16"></line>
+                                <line x1="20" y1="12" x2="20" y2="3"></line>
+                                <line x1="1" y1="14" x2="7" y2="14"></line>
+                                <line x1="9" y1="8" x2="15" y2="8"></line>
+                                <line x1="17" y1="16" x2="23" y2="16"></line>
+                            </svg>
+                        </div>
                         <h3>Подбор под бюджет</h3>
-                        <p>ИИ рассчитает оптимальную конфигурацию ПК по вашему бюджету без переплат и сбалансирует
-                            детали.</p>
+                        <p>ИИ рассчитает сбалансированную конфигурацию ПК под ваш бюджет без переплат и узких мест.</p>
                     </div>
                     <div class="bot-feature-card">
-                        <div class="bot-feature-icon">💻</div>
-                        <h3>Б/У сборки SkyRex</h3>
-                        <p>Проверенные конфигурации со вторичного рынка для максимальной экономии средств.</p>
+                        <div class="bot-feature-icon" aria-hidden="true">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+                                fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+                                stroke-linejoin="round">
+                                <rect x="4" y="4" width="16" height="16" rx="2"></rect>
+                                <rect x="9" y="9" width="6" height="6"></rect>
+                                <path d="M15 2v2"></path>
+                                <path d="M15 20v2"></path>
+                                <path d="M2 15h2"></path>
+                                <path d="M2 9h2"></path>
+                                <path d="M20 15h2"></path>
+                                <path d="M20 9h2"></path>
+                                <path d="M9 2v2"></path>
+                                <path d="M9 20v2"></path>
+                            </svg>
+                        </div>
+                        <h3>Новые и Б/У сборки</h3>
+                        <p>Проверенные конфигурации из новых и б/у комплектующих для максимальной производительности.
+                        </p>
                     </div>
                     <div class="bot-feature-card">
-                        <div class="bot-feature-icon">⚖️</div>
+                        <div class="bot-feature-icon" aria-hidden="true">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+                                fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+                                stroke-linejoin="round">
+                                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                                <path d="m9 12 2 2 4-4"></path>
+                            </svg>
+                        </div>
                         <h3>Анализ и совместимость</h3>
-                        <p>ИИ проверит совместимость комплектующих, форм-факторы, разъемы и теплопакет системы.</p>
+                        <p>Проверка сокетов, форм-факторов, высоты кулера, длины видеокарты и теплопакета системы.</p>
                     </div>
                 </div>
             </div>
@@ -1136,7 +1201,7 @@
 
     <!-- Application Logic Scripts -->
     <script src="auth.js?v=20261201-01"></script>
-    <script src="rig_visualizer.js?v=20261201-07"></script>
+    <script src="rig_visualizer.js?v=20261203-01"></script>
     <script src="chat_bot.js?v=20261201-02"></script>
     <script src="app.js?v=20261201-01"></script>
 </body>
