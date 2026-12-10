@@ -47,3 +47,8 @@ test_*.json
 all_wb_*.json
 
 playwright_profile/
+
+.projectmem/events.jsonl
+.projectmem/watch.pid
+.projectmem/watch.log
+.projectmem/structure.json
